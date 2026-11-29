@@ -691,7 +691,7 @@ juce::ValueTree Transition::toTree() const
 Transition Transition::fromTree (const juce::ValueTree& t)
 {
     Transition x;
-    x.id = juce::jmax (1, (int) t.getProperty ("id", 1));
+    x.id = juce::jlimit (1, 1000000, (int) t.getProperty ("id", 1));   // (room to add more without overflowing)
     x.kind = (TransitionKind) juce::jlimit (0, numTransitionKinds - 1, (int) t.getProperty ("kind", 0));
     auto finite = [] (double v, double fallback) { return std::isfinite (v) ? v : fallback; };
     x.zoneStart = juce::jmax (0.0, finite (t.getProperty ("zoneStart", 0.0), 0.0));

@@ -1275,7 +1275,7 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
         model.tension = Move::fromTree (tn.getChild (0));
 
     model.moves = movesFromTree (t.getChildWithName ("MOVES"));
-    model.transitionId = juce::jmax (1, (int) t.getProperty ("transitionId", 1));
+    model.transitionId = juce::jlimit (1, 1000000, (int) t.getProperty ("transitionId", 1));
     model.kind = (TransitionKind) juce::jlimit (0, numTransitionKinds - 1, (int) t.getProperty ("kind", 0));
     {
         const double in = t.getProperty ("inBeats", 0.0);
@@ -1304,7 +1304,7 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
                 b.gainDb = (float) fin (sb.getProperty ("gainDb", 0.0), -24.0, 24.0, 0.0);
                 b.startBeat = fin (sb.getProperty ("startBeat", 0.0), 0.0, 4096.0, 0.0);
                 b.blend = juce::jlimit (0, 1, (int) sb.getProperty ("blend", 0));
-                b.atTransition = juce::jmax (0, (int) sb.getProperty ("atTransition", 0));
+                b.atTransition = juce::jlimit (0, 1000000, (int) sb.getProperty ("atTransition", 0));
             }
     userSections.clear();
     sectionsEdited = false;
@@ -1631,7 +1631,7 @@ int KoolaidProcessor::addTransition (double seam, TransitionKind kind)
     if (seam - lo < 0.25) return 0;
     const double bpb = model.beatsPerBar();
     Transition t;
-    for (auto& x : all) t.id = juce::jmax (t.id, x.id + 1);
+    for (auto& x : all) t.id = juce::jmax (t.id, juce::jmin (x.id, 1000000) + 1);
     t.kind = kind;
     t.zoneEnd = seam;
     t.zoneStart = juce::jmax (lo, seam - defaultOutBeats (kind, bpb));
