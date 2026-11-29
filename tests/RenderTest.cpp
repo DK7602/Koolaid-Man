@@ -1635,7 +1635,7 @@ int main (int argc, char** argv)
             };
             const double before = rmsAt (seam - (juce::int64) (12 * spbA), seam - (juce::int64) (4 * spbA));   // before the build zone's end
             const double afterDb = rmsAt (seam + (juce::int64) (4 * spbA), seam + (juce::int64) (12 * spbA));
-            expectB (std::abs (before - afterDb) < 2.5, "B comes in at the song's loudness (" + juce::String (afterDb - before, 1) + " dB)");
+            expectB (std::abs (before - afterDb) < 0.5, "B comes in at the song's loudness (" + juce::String (afterDb - before, 1) + " dB)");
         }
         // key shift +2 semitones
         {

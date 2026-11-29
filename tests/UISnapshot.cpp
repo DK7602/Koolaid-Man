@@ -123,6 +123,16 @@ public:
                 editor.showCardPage (4);
                 proc->setLivePad (2, true);   // one pad held, for the lights
             }
+            if (args.contains ("autotrans"))
+            {
+                // a transition on every line of the song's section map
+                const int n = (int) proc->getSections().size();
+                for (int i = 1; i < n; ++i) proc->addTransitionAtSection (i);
+                for (auto& t : proc->getTransitions())
+                    if (t.kind == km::TransitionKind::Down) { proc->selectTransition (t.id); break; }
+                editor.showTab (4);
+                editor.refreshForSnapshot();
+            }
             if (args.contains ("tab4"))
             {
                 editor.showTab (4);
@@ -169,7 +179,7 @@ public:
                 if (args[3] == "manual2") editor.scrollManualForSnapshot (6);
             }
             if (auto path = argValue ("render"); path.isNotEmpty())
-                if (auto r = proc->getResult())
+                if (auto r = km::renderDrop (proc->getModel(), proc->getAnalysis(), 0))   // (the model as it is now, every option applied)
                 {
                     const auto audio = r->copyOf (km::RenderResult::Layer::mix, 0, r->length);
                     const auto f = juce::File::getCurrentWorkingDirectory().getChildFile (path);

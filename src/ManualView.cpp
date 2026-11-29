@@ -74,8 +74,8 @@ public:
             }
             if (b.kind == Block::bullet)
             {
-                g.setColour (col::cyan);
-                g.fillEllipse (b.indent - 15.0f, b.y + 10.0f, 7.0f, 7.0f);
+                g.setColour (b.level > 0 ? col::hotPink : col::cyan);
+                g.fillEllipse (b.indent - 15.0f, b.y + 10.0f, b.level > 0 ? 6.0f : 7.0f, b.level > 0 ? 6.0f : 7.0f);
             }
             if (b.kind == Block::number)
             {
@@ -207,6 +207,12 @@ std::vector<ManualView::Block> ManualView::parse (const juce::String& markdown)
             Block b; b.kind = Block::h2; b.text = line.substring (3).trim(); b.section = juce::jmax (0, section);
             out.push_back (b);
         }
+        else if (line.startsWith ("  - "))
+        {
+            flushPara();
+            Block b; b.kind = Block::bullet; b.level = 1; b.text = line.substring (4).trim(); b.section = juce::jmax (0, section);
+            out.push_back (b);
+        }
         else if (line.startsWith ("- "))
         {
             flushPara();
@@ -334,7 +340,7 @@ void ManualView::layoutBlocks (int width)
             case Block::bullet:
             case Block::number:
                 as = styled (b.text, sk.medium (20.0f), sk.bold (20.0f), col::text.withAlpha (0.92f), boldCol);
-                after = 8.0f; b.indent = b.kind == Block::bullet ? 26.0f : 42.0f;
+                after = 8.0f; b.indent = b.kind == Block::bullet ? 26.0f + 24.0f * (float) b.level : 42.0f;
                 break;
         }
         y += before;

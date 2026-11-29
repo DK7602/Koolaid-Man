@@ -247,7 +247,74 @@ Turntable moves on the end of the build. **Speed** changes each one:
 
 The **drop's own first hit**, played through a big reverb and then backwards, so it swells up and sucks right into the drop. Because it's made from your drop, it always fits the song. Types: **Downbeat** (the first beat of the drop), **Drop Bar** (the drop's whole first bar, a softer, bigger swell) and **Snare** (the snare found by Detection). **Level** sets how loud it gets, **Length** sets how long it swells. If your audio ends right at the drop, it uses the last downbeat of the build instead.
 
-# Live Pads (Page 4)
+# Transitions
+
+A song isn't one drop. Koolaid Man can put a **transition** on any change between two parts of your song, as many as you like, and render them all into one take.
+
+Every transition has three parts:
+
+- **OUT** (pink): the end of the old part. Most moves work here.
+- **The seam** (white line): the bar line where the new part starts. A drop is a seam.
+- **IN** (cyan): the start of the new part. Moves that play "after the seam" work here, full strength at the seam and easing out by the end of IN.
+
+And a **kind**:
+
+- **UP (build into)**: into a drop or chorus. This is the build zone you already know.
+- **DOWN (break out)**: out of a drop into a breakdown or verse.
+- **SWITCH (same energy)**: verse to hook, a beat switch, anything at the same level.
+
+## The TRANSITIONS tab
+
+Click **TRANSITIONS** next to TIMELINE. You see the whole song:
+
+- **The section map** (the coloured strip): Koolaid Man listens to how the sound, harmony, loudness, low end and drums change from bar to bar and splits your song into its parts: INTRO, VERSE, BUILD, DROP, BREAK, OUTRO. It works from the audio (a plug-in can't read Cubase's markers), so check it:
+  - **Click a line** between two parts to put a transition there. The kind the energy change suggests comes first (into a drop = UP, out of one = DOWN, otherwise SWITCH).
+  - **Drag a line** to move it. **Click a part** to rename it or split it.
+  - **SECTIONS** > *Put a transition on every line* does them all at once. *Find the parts again* undoes your corrections.
+- **The song**, with every transition on it. **Click** one to edit it: its moves fill the moves stack and the cards, exactly like a drop. On the one you're editing, **drag** the handles under it: the pink one moves where OUT starts, the white one moves the whole transition, the cyan one sets how far IN reaches. Click an empty spot to put a transition there.
+- **The control bar**:
+  - **+ ADD TRANSITION**: on a section line, on every line, or click the song.
+  - **< / >**: step through the transitions.
+  - **KIND**: UP, DOWN or SWITCH. *Start over with its moves* also loads that kind's starting moves.
+  - **IN**: how far into the new part the IN moves reach (none, a beat, half a bar, 1, 2 or 4 bars).
+  - **TEMPLATES**: 26 ready-made transitions for trap, drill, EDM, house, pop and R&B. Templates for the kind you're on come first. A template keeps where your seam is and brings its own OUT and IN lengths.
+  - **VARIATION**: the same moves with fresh settings. Keep pressing until it's right; locked moves stay as they are.
+  - **DELETE**: removes the transition you're editing (a song keeps at least one).
+
+The **LENGTH** and **DROP AT** boxes, the moves stack, the cards, A/B, undo and the Tension knob all work on the transition you're editing. The music view shows the other transitions dimmed and this one's IN part in cyan. Transitions can't overlap: one's OUT starts after the previous one's IN ends.
+
+## Transition moves (page 4)
+
+Click **TRANSITION** in the cards panel's title bar:
+
+- **Downlifter**: falling filtered noise, a sub dropping two octaves (in your key), or both, right after the seam. The opposite of a riser. It takes your own sample too.
+- **Filter Handoff**: the old part's low-pass closes before the seam while the new part opens up from a high-pass after it (or high-pass out / low-pass in). Give it an IN part.
+- **Bass Swap**: a clean low-end handoff. *Kill Old Bass* eases the old part's bass out before the seam. *Late New Bass* holds the new part's bass back and lands it on the next beat. *Full Swap* does both. The knob sets the crossover (60 to 300 Hz). It's a zero-phase crossover, so everything above it is untouched.
+- **Echo Out**: the music stops one division before the seam, and that last division echoes on (straight, ping-pong or tape) across the seam into the new part.
+- **Reverse In**: the new part's first beat, played backwards, sucking into the seam (dry, a slow swell, or gated in 1/16s), with the old part ducking under it.
+- **Drum Fill**: a fill across the last division, played with **your own drums** found by the detection: snare run, kick run, trap fill (triplet hats and snare flams) or tom fill (your snare tuned down round the kit).
+- **Half-Time**: the last division in half-time (the same pitch, studio-quality stretch), double-time, or a tape slow-down (an octave down, like a record slowing).
+- **Stop-Time**: right before the seam everything drops out except one part: the low end, the top, the vocal (the centre's middle band) or just the drum hits.
+
+**Filter, Pump, Bitcrush, Phaser, Width and Atmos** can also play on the IN side. Right-click the move in the stack and choose **Play on the IN Side**. A move on the IN side gets an IN part automatically.
+
+## Song B: beat switch / next song
+
+A transition can switch into a **second song or beat**. Open the **KIND** menu on the TRANSITIONS tab and choose **Load Song B**. Koolaid Man:
+
+- **detects its tempo** and stretches it to your song's tempo with the same pitch. If it reads half or double, change it under *Its tempo*.
+- **matches its loudness** to your song's (*Its level* adds an offset).
+- shifts its **key** if you want: *Match the song's key*, or by hand in semitones.
+- lands **the bar of B you choose** on the seam. Pick **Cut over on the seam**, or **Mix it in under the OUT part**: B's bars before the landing come in high-passed under the old song, so the low end changes right on the seam.
+
+From the seam on, the song **is** song B: the transition's moves work across the switch (Reverse In plays B's first beat, Bass Swap hands over to B's bass) and SYNC TO SESSION plays it in your project. Song B is saved with the project. One limit: transitions themselves have to sit inside your own song's audio.
+
+## Export and launch
+
+- **EXPORT > THIS TRANSITION** writes just the transition you're editing: its OUT part, the seam, its IN part and anything ringing on after it, in whole bars. Drop it at the bar the button tells you. **THIS TRANSITION: STEMS** does the same as music + fx.
+- **LAUNCH** (on the Live Pads page, MIDI note **G#1**, or the **Launch Transition** parameter) plays the transition you're editing **from the next bar line** while your DAW runs, then hands back to your track. It's for performing, or for trying a transition on any part of your song.
+
+# Live Pads (Page 5)
 
 Click **LIVE PADS** in the cards panel's title bar. These eight pads are **real-time** drop moves. You perform them on top of your track while your DAW plays, instead of rendering them into the build. Everything locks to your session's tempo.
 
@@ -267,7 +334,7 @@ Pads can be combined. For example, hold **WASH** for a bar, then hit **CUT** rig
 ## Three ways to play them
 
 - **Click and hold** a pad on screen.
-- **MIDI notes C1 to G1** (notes 36 to 43). Velocity sets how hard the pad hits. In Cubase: add a MIDI track and set its **output** to **Koolaid Man** (it shows up in the MIDI output list once Koolaid Man is on an audio track). Draw notes on the grid for perfectly timed gestures, or play them from a pad controller with the track record-enabled.
+- **MIDI notes C1 to G1** (notes 36 to 43). (G#1 is **LAUNCH**: see Transitions.) Velocity sets how hard the pad hits. In Cubase: add a MIDI track and set its **output** to **Koolaid Man** (it shows up in the MIDI output list once Koolaid Man is on an audio track). Draw notes on the grid for perfectly timed gestures, or play them from a pad controller with the track record-enabled.
 - **Automation**: each pad is also a parameter (**Live Stutter**, **Live Roll**, and so on). Draw them in an automation lane. If you click the on-screen pads with the track's automation in **Write** mode, Cubase records your performance as automation.
 
 ## Keeping the result
@@ -370,6 +437,7 @@ Tip: capture the whole build plus one bar after the drop (for example bars 1 to 
 - **ZONE + DROP**: from the start of the build to the end of the audio.
 - **FX LAYER**: only the added sounds, to layer on top of your original.
 - **STEMS: MUSIC + FX**: two files at once, the processed music and the added sounds, so you can mix them separately. Drag the button and both come along.
+- **THIS TRANSITION** and **THIS TRANSITION: STEMS**: just the transition you're editing (OUT, seam, IN, and anything ringing on), in whole bars. See **Transitions**.
 
 **Formats:** WAV 16-bit, WAV 24-bit, WAV 32-bit float or AIFF 24-bit, at your project's sample rate. 16-bit exports get proper **TPDF dither with noise shaping**, so quiet tails don't turn grainy.
 

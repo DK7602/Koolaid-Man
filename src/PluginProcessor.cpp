@@ -575,6 +575,15 @@ void KoolaidProcessor::modelChanged (bool markPresetDirty)
         model.inBeats = model.beatsPerBar();
     if (clipBeats > 0)
         fitTransition (model.zoneStart, model.zoneEnd, model.inBeats, model.others, clipBeats);
+    else
+    {
+        // no audio yet (or a damaged project): at least keep the zone finite and the right way round
+        if (! std::isfinite (model.zoneStart) || model.zoneStart < 0.0) model.zoneStart = 0.0;
+        if (! std::isfinite (model.zoneEnd) || model.zoneEnd > 1.0e6) model.zoneEnd = model.zoneStart + 16.0;
+        model.zoneStart = juce::jmin (model.zoneStart, 1.0e6);
+        model.zoneEnd = juce::jmax (model.zoneEnd, model.zoneStart + 0.25);
+        if (! std::isfinite (model.inBeats) || model.inBeats < 0.0) model.inBeats = 0.0;
+    }
     updatePlayRange();
     requestRender();
 }

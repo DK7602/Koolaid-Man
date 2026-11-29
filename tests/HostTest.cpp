@@ -8,6 +8,8 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <thread>
 #include <atomic>
+#include <limits>
+#include <functional>
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
@@ -1211,6 +1213,61 @@ public:
                        "Song B and its settings are saved with the project");
                 waitForRender (q4);
                 check (q4.getResult() != nullptr && q4.getResult()->played != nullptr, "the reloaded project switches into Song B too");
+                // damaged projects with transitions, a section map and Song B: every property set to
+                // NaN / infinity / huge / negative / text, children dropped or doubled
+                {
+                    auto good = juce::ValueTree::readFromData (mbB.getData(), mbB.getSize());
+                    q.setSections ({ km::Section { 0.0, 16.0, km::SectionLabel::Intro }, km::Section { 16.0, 32.0, km::SectionLabel::Drop } });
+                    juce::Random fz (7);
+                    const juce::var nasty[] = { std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(),
+                                                -std::numeric_limits<double>::infinity(), 1.0e12, -1.0e12, -5, 0, 2147483647, "garbage" };
+                    std::function<void (juce::ValueTree)> mutate = [&] (juce::ValueTree t)
+                    {
+                        for (int i = 0; i < t.getNumProperties(); ++i)
+                            if (fz.nextInt (4) == 0 && t.getPropertyName (i).toString() != "flac")
+                                t.setProperty (t.getPropertyName (i), nasty[fz.nextInt (9)], nullptr);
+                        for (int c = t.getNumChildren() - 1; c >= 0; --c)
+                        {
+                            const int r = fz.nextInt (12);
+                            if (r == 0) t.removeChild (c, nullptr);
+                            else if (r == 1) t.addChild (t.getChild (c).createCopy(), c, nullptr);
+                            else mutate (t.getChild (c));
+                        }
+                    };
+                    bool ok = true;
+                    for (int k = 0; k < 60; ++k)
+                    {
+                        auto bad = good.createCopy();
+                        mutate (bad);
+                        juce::MemoryOutputStream mos;
+                        bad.writeToStream (mos);
+                        KoolaidProcessor qf;
+                        qf.setRateAndBufferSizeDetails (sr, 512);
+                        qf.prepareToPlay (sr, 512);
+                        qf.setStateInformation (mos.getData(), (int) mos.getDataSize());
+                        for (auto& t : qf.getTransitions())
+                        {
+                            const bool sane = std::isfinite (t.zoneStart) && std::isfinite (t.zoneEnd) && std::isfinite (t.inBeats) && t.zoneStart <= t.zoneEnd && t.inBeats >= 0.0;
+                            if (! sane && ok)
+                                std::cout << "  info  case " << k << ": transition " << t.id << (t.id == qf.getActiveTransitionId() ? " (edited)" : "")
+                                          << " " << t.zoneStart << " - " << t.zoneEnd << " in " << t.inBeats << std::endl;
+                            ok &= sane;
+                        }
+                        juce::AudioBuffer<float> blk (2, 512);
+                        juce::MidiBuffer noMidi;
+                        blk.clear();
+                        qf.processBlock (blk, noMidi);
+                        qf.addTransition (6.0, km::TransitionKind::Switch);   // and still editable
+                        waitForRender (qf);
+                        qf.processBlock (blk, noMidi);
+                        bool fin = true;
+                        for (int ch = 0; ch < 2; ++ch)
+                            for (int i = 0; i < 512; ++i) fin &= std::isfinite (blk.getSample (ch, i));
+                        if (! fin && ok) std::cout << "  info  case " << k << ": audio not finite" << std::endl;
+                        ok &= fin;
+                    }
+                    check (ok, "60 damaged projects with transitions / Song B / section maps: no crash, sane transitions, finite audio");
+                }
                 q.clearSongB();
                 waitForRender (q);
                 check (! q.hasSongB() && q.getResult() != nullptr && q.getResult()->played == nullptr, "Song B removed: the song is back to itself");

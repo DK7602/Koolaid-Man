@@ -85,9 +85,25 @@ the drop, crashes are reversed into it, impacts hit on the downbeat. Samples are
 
 Any length (riser, tape stop, gap, tails and so on) can also be set in **seconds** for tempo-free builds.
 
-**LIVE PADS** (4th tab): eight real-time gestures you perform on top of the track while the DAW plays
-(Stutter, Roll, Filter, Riser, Tape Stop, Echo Out, Wash, Cut), all tempo-synced. Hold them on screen,
-trigger them from MIDI notes C1–G1 (route a MIDI track to Koolaid Man), or automate the "Live" parameters.
+**TRANSITIONS:** not just one drop. The TRANSITIONS tab finds your song's parts (intro, verse, build,
+drop, break, outro) and lets you put a transition on any line between them: **Up** (build into),
+**Down** (break out) or **Switch** (same energy), each with an OUT part before the seam and an IN part
+after it, all rendered into one take. 26 genre templates (trap, drill, EDM, house, pop, R&B), a
+VARIATION button, export of a single transition (or its stems), a LAUNCH pad that fires the transition
+from the next bar, and **Song B**: switch into a second song or beat, tempo- and key-matched.
+
+![Transitions](docs/screenshot-transitions.png)
+
+**Transition moves** (4th tab): Downlifter, Filter Handoff, Bass Swap, Echo Out, Reverse In, Drum Fill
+(from your own drums), Half-Time / Double-Time, Stop-Time. Filter, Pump, Bitcrush, Phaser, Width and
+Atmos can also play on the IN side, after the seam.
+
+![Transition moves](docs/screenshot-transition-moves.png)
+
+**LIVE PADS** (5th tab): eight real-time gestures you perform on top of the track while the DAW plays
+(Stutter, Roll, Filter, Riser, Tape Stop, Echo Out, Wash, Cut), all tempo-synced, plus LAUNCH for the
+transition. Hold them on screen, trigger them from MIDI notes C1–G#1 (route a MIDI track to Koolaid Man),
+or automate the "Live" parameters.
 
 ![Live pads](docs/screenshot-live.png)
 

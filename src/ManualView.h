@@ -24,7 +24,7 @@ public:
     {
         enum Kind { h1, h2, para, bullet, number } kind = para;
         juce::String text, marker;
-        int section = 0;
+        int section = 0, level = 0;   // level 1 = a bullet under a bullet
         juce::TextLayout layout;
         float y = 0.0f, h = 0.0f, indent = 0.0f;
     };
