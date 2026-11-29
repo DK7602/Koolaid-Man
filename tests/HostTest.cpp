@@ -1253,6 +1253,10 @@ public:
                                           << " " << t.zoneStart << " - " << t.zoneEnd << " in " << t.inBeats << std::endl;
                             ok &= sane;
                         }
+                        const auto& qm = qf.getModel();
+                        const bool tempoSane = qm.bpm >= 20.0 && qm.bpm <= 400.0 && qm.tsNum >= 1 && qm.tsDen >= 1 && std::isfinite (qm.sens808);
+                        if (! tempoSane && ok) std::cout << "  info  case " << k << ": tempo " << qm.bpm << " " << qm.tsNum << "/" << qm.tsDen << std::endl;
+                        ok &= tempoSane;
                         juce::AudioBuffer<float> blk (2, 512);
                         juce::MidiBuffer noMidi;
                         blk.clear();
@@ -1266,7 +1270,7 @@ public:
                         if (! fin && ok) std::cout << "  info  case " << k << ": audio not finite" << std::endl;
                         ok &= fin;
                     }
-                    check (ok, "60 damaged projects with transitions / Song B / section maps: no crash, sane transitions, finite audio");
+                    check (ok, "60 damaged projects with transitions / Song B / section maps: no crash, sane tempo and transitions, finite audio");
                 }
                 q.clearSongB();
                 waitForRender (q);

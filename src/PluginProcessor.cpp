@@ -1232,16 +1232,27 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
         return;
 
     playing.store (false);
-    model.bpm = t.getProperty ("bpm", model.bpm);
+    // (a damaged project can hold anything: keep every number finite and in its range, or a
+    // zero / huge tempo turns into an endless render or a gigantic stretch)
+    auto num = [&t] (const char* name, double fallback, double lo, double hi)
+    {
+        const double v = t.getProperty (name, fallback);
+        return std::isfinite (v) ? juce::jlimit (lo, hi, v) : fallback;
+    };
+    model.bpm = num ("bpm", model.bpm, 20.0, 400.0);
     model.tempoSync = t.getProperty ("tempoSync", model.tempoSync);
-    model.tsNum = t.getProperty ("tsNum", model.tsNum);
-    model.tsDen = t.getProperty ("tsDen", model.tsDen);
-    model.clipStartBar = t.getProperty ("clipStartBar", model.clipStartBar);
-    model.zoneStart = t.getProperty ("zoneStart", model.zoneStart);
-    model.zoneEnd = t.getProperty ("zoneEnd", model.zoneEnd);
-    model.sensSnare = t.getProperty ("sensSnare", model.sensSnare);
-    model.sens808 = t.getProperty ("sens808", model.sens808);
-    model.sensHats = t.getProperty ("sensHats", model.sensHats);
+    model.tsNum = (int) num ("tsNum", model.tsNum, 1.0, 32.0);
+    {
+        int den = (int) num ("tsDen", model.tsDen, 1.0, 32.0);
+        if (den != 1 && den != 2 && den != 4 && den != 8 && den != 16 && den != 32) den = 4;
+        model.tsDen = den;
+    }
+    model.clipStartBar = (int) num ("clipStartBar", model.clipStartBar, 1.0, 100000.0);
+    model.zoneStart = num ("zoneStart", model.zoneStart, 0.0, 1.0e6);
+    model.zoneEnd = num ("zoneEnd", model.zoneEnd, 0.0, 1.0e6);
+    model.sensSnare = (float) num ("sensSnare", model.sensSnare, 0.0, 1.0);
+    model.sens808 = (float) num ("sens808", model.sens808, 0.0, 1.0);
+    model.sensHats = (float) num ("sensHats", model.sensHats, 0.0, 1.0);
     model.keyMode = juce::jlimit (-2, 23, (int) t.getProperty ("keyMode", -1));
 
     settings.presetName = t.getProperty ("presetName", settings.presetName);
@@ -1255,10 +1266,10 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
     settings.activeTab = juce::jlimit (0, 4, (int) t.getProperty ("activeTab", 0));
     settings.snap = juce::jlimit (0, 2, (int) t.getProperty ("snap", 1));
     settings.rollStyle = juce::jlimit (0, rollStyleNames().size() - 1, (int) t.getProperty ("rollStyle", 0));
-    *outputParam = (float) t.getProperty ("previewLevel", 0.0f);
+    *outputParam = (float) num ("previewLevel", 0.0, -24.0, 12.0);
     *syncParam = (bool) t.getProperty ("syncPreview", true);
-    *buildParam = (float) t.getProperty ("buildAmount", 100.0f);
-    *tensionParam = (float) t.getProperty ("tensionAmount", 100.0f);
+    *buildParam = (float) num ("buildAmount", 100.0, 0.0, 100.0);
+    *tensionParam = (float) num ("tensionAmount", 100.0, 0.0, 100.0);
     if (auto tn = t.getChildWithName ("TENSION"); tn.isValid() && tn.getNumChildren() > 0)
         model.tension = Move::fromTree (tn.getChild (0));
 
@@ -1285,6 +1296,7 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
                 auto& b = model.songB;
                 auto fin = [] (double v, double lo, double hi, double fallback) { return std::isfinite (v) ? juce::jlimit (lo, hi, v) : fallback; };
                 b.bpm = fin (sb.getProperty ("bpm", 0.0), 0.0, 400.0, 0.0);
+                if (b.bpm > 0.0 && b.bpm < 20.0) b.bpm = 0.0;
                 detectedBpmB = fin (sb.getProperty ("detectedBpm", 0.0), 0.0, 400.0, 0.0);
                 b.semitones = juce::jlimit (-12, 12, (int) sb.getProperty ("semitones", 0));
                 b.autoGain = sb.getProperty ("autoGain", true);
@@ -1370,14 +1382,19 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
         auto& e = abSlots[1 - abActive];
         e.moves = movesFromTree (ab.getChildWithName ("MOVES"));
         e.templates = model.templates;
-        e.zoneStart = ab.getProperty ("zoneStart", model.zoneStart);
-        e.zoneEnd = ab.getProperty ("zoneEnd", model.zoneEnd);
-        e.sens808 = ab.getProperty ("sens808", model.sens808);
-        e.sensHats = ab.getProperty ("sensHats", model.sensHats);
+        auto abNum = [&ab] (const char* name, double fallback, double lo, double hi)
+        {
+            const double v = ab.getProperty (name, fallback);
+            return std::isfinite (v) ? juce::jlimit (lo, hi, v) : fallback;
+        };
+        e.zoneStart = abNum ("zoneStart", model.zoneStart, 0.0, 1.0e6);
+        e.zoneEnd = abNum ("zoneEnd", model.zoneEnd, 0.0, 1.0e6);
+        e.sens808 = (float) abNum ("sens808", model.sens808, 0.0, 1.0);
+        e.sensHats = (float) abNum ("sensHats", model.sensHats, 0.0, 1.0);
         e.presetName = ab.getProperty ("presetName", settings.presetName);
         e.presetDirty = ab.getProperty ("presetDirty", true);
         e.kind = (TransitionKind) juce::jlimit (0, numTransitionKinds - 1, (int) ab.getProperty ("kind", (int) model.kind));
-        e.inBeats = juce::jlimit (0.0, 256.0, (double) ab.getProperty ("inBeats", model.inBeats));
+        e.inBeats = abNum ("inBeats", model.inBeats, 0.0, 256.0);
         e.tension = model.tension;
         e.transitionId = model.transitionId;
         abUsed[1 - abActive] = true;

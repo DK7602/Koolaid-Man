@@ -521,7 +521,8 @@ static ClipPtr songWithB (const DropModel& model, ZoneCache* cache)
     const double sr = model.music->sampleRate, spb = model.samplesPerBeat (sr);
     const auto seam = juce::jlimit<juce::int64> (0, A.getNumSamples(), (juce::int64) std::llround (zoneEnd * spb));
     const auto zs = juce::jlimit<juce::int64> (0, seam, (juce::int64) std::llround (zoneStart * spb));
-    const double ratio = b.bpm > 1.0 ? b.bpm / model.bpm : 1.0;
+    // (a tempo match stretches by at most 2x either way; past that it isn't a tempo match)
+    const double ratio = b.bpm > 1.0 && model.bpm > 1.0 ? juce::jlimit (0.5, 2.0, b.bpm / model.bpm) : 1.0;
 
     ZoneCache local;
     ZoneCache* c = cache != nullptr ? cache : &local;

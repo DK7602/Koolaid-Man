@@ -522,18 +522,24 @@ juce::ValueTree Move::toTree() const
 Move Move::fromTree (const juce::ValueTree& t)
 {
     Move m = defaultMove ((MoveType) juce::jlimit (0, numMoveTypes - 1, (int) t.getProperty ("type", 0)));
+    // (NaN slips through a plain jlimit: damaged projects get the default instead)
+    auto fl = [&t] (const char* name, float fallback, float lo, float hi)
+    {
+        const float v = (float) (double) t.getProperty (name, fallback);
+        return std::isfinite (v) ? juce::jlimit (lo, hi, v) : fallback;
+    };
     m.enabled   = t.getProperty ("enabled", true);
     m.division  = juce::jlimit (0, (int) divisions().size() - 1, (int) t.getProperty ("division", m.division));
     m.semitones = juce::jlimit (-24, 24, (int) t.getProperty ("semitones", m.semitones));
-    m.knob      = juce::jlimit (0.0f, 1.0f, (float) t.getProperty ("knob", m.knob));
-    m.knob2     = juce::jlimit (0.0f, 1.0f, (float) t.getProperty ("knob2", m.knob2));
+    m.knob      = fl ("knob", m.knob, 0.0f, 1.0f);
+    m.knob2     = fl ("knob2", m.knob2, 0.0f, 1.0f);
     m.mode      = juce::jlimit (0, juce::jmax (0, modeNames (m.type).size() - 1), (int) t.getProperty ("mode", m.mode));
     m.seed      = (juce::uint32) (int) t.getProperty ("seed", 1);
     m.tensionLink = t.getProperty ("tensionLink", false);
     m.locked = t.getProperty ("locked", false);
     m.onIn = (bool) t.getProperty ("onIn", false) && moveCanPlayIn (m.type);
     m.inSeconds = t.getProperty ("inSeconds", false);
-    m.seconds = juce::jlimit (0.05f, 60.0f, (float) t.getProperty ("seconds", 2.0f));
+    m.seconds = fl ("seconds", 2.0f, 0.05f, 60.0f);
     m.sampleId = t.getProperty ("sampleId").toString();
     m.sampleName = t.getProperty ("sampleName").toString();
     m.samplePath = t.getProperty ("samplePath").toString();
@@ -544,13 +550,20 @@ Move Move::fromTree (const juce::ValueTree& t)
         auto pts = juce::StringArray::fromTokens (t.getProperty ("curvePoints").toString(), " ", "");
         pts.removeEmptyStrings();
         if (pts.size() == 16)
-            for (int i = 0; i < 16; ++i) m.curvePoints[(size_t) i] = juce::jlimit (0.0f, 1.0f, pts[i].getFloatValue());
+            for (int i = 0; i < 16; ++i)
+            {
+                const float v = pts[i].getFloatValue();
+                m.curvePoints[(size_t) i] = std::isfinite (v) ? juce::jlimit (0.0f, 1.0f, v) : 0.0f;
+            }
     }
     m.customRegion = t.hasProperty ("regionStart") && t.hasProperty ("regionEnd");
     if (m.customRegion)
     {
         m.regionStart = t.getProperty ("regionStart");
         m.regionEnd = t.getProperty ("regionEnd");
+        if (! std::isfinite (m.regionStart) || ! std::isfinite (m.regionEnd)) m.customRegion = false;
+        m.regionStart = std::isfinite (m.regionStart) ? juce::jlimit (-4096.0, 4096.0, m.regionStart) : -4.0;
+        m.regionEnd = std::isfinite (m.regionEnd) ? juce::jlimit (-4096.0, 4096.0, m.regionEnd) : 0.0;
         if (m.regionEnd - m.regionStart < 0.0625) m.customRegion = false;
     }
     return m;
