@@ -27,6 +27,11 @@ struct EditState
     km::Move tension;
     juce::String presetName;
     bool presetDirty = false;
+    // TRANSITIONS (the edited one's kind / IN length, and the song's other transitions)
+    km::TransitionKind kind = km::TransitionKind::Up;
+    double inBeats = 0.0;
+    int transitionId = 1;
+    std::vector<km::Transition> others;
 
     bool sameEdit (const EditState& o) const;   // ignores the preset name / dirty flag
 };
@@ -147,6 +152,21 @@ public:
     int getABSlot() const { return abActive; }
     void switchAB (int slot);      // 0 = A, 1 = B
     void copyABToOther();          // copy the current version into the other slot
+    //========================================================================== transitions
+    /** Every transition in the song, in time order (the edited one comes from the model). */
+    std::vector<km::Transition> getTransitions() const;
+    int getActiveTransitionId() const { return model.transitionId; }
+    /** Edit another transition (the current one is kept in the song). */
+    void selectTransition (int id);
+    /** A new transition whose seam lands on 'seamBeats' (fitted into the free space around
+        it), selected for editing. Returns its id, or 0 if there's no room. */
+    int addTransition (double seamBeats, km::TransitionKind);
+    /** Removes a transition (the last one can't be removed). */
+    void removeTransition (int id);
+    /** The edited transition's kind; 'withStack' also loads that kind's starting moves. */
+    void setTransitionKind (km::TransitionKind, bool withStack);
+    km::Transition activeTransition() const;
+
     float getBuildAmount() const { return buildParam->get() / 100.0f; }
     float getTension() const { return tensionParam->get() / 100.0f; }
     void setTension (float v01, bool gestureStart, bool gestureEnd);
@@ -157,7 +177,8 @@ private:
 
     void rebuildClips();
     EditState captureEdit() const;
-    void restoreEdit (const EditState&);
+    void restoreEdit (const EditState&, bool wholeSong = true);   // wholeSong = false: only the edited transition (A/B)
+    void loadTransition (const km::Transition&);
     void recordUndo();
     void requestRender();
     void updatePlayRange();

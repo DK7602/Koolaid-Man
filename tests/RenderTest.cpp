@@ -3,6 +3,7 @@
 // Usage: KoolaidTests [outputDir|-] [sampleRate]   (writes WAVs when an output dir is given)
 
 #include <set>
+#include <limits>
 #if defined (__linux__)
  #include <sys/resource.h>
 #endif
@@ -210,6 +211,45 @@ int main (int argc, char** argv)
     model.bpm = bpm;
     model.zoneStart = 16.0;
     model.zoneEnd = 28.0;   // drop at bar 8 so there is audio after it (pre-verse)
+
+    // KM_HASH=1: print a fingerprint of many renders (to prove a refactor changes nothing)
+    if (std::getenv ("KM_HASH") != nullptr)
+    {
+        auto an = std::make_shared<DrumAnalysis> (analyseDrums (clip->audio, sr, model.samplesPerBeat (sr), 4.0, 0.55f, 0.55f, 0.55f));
+        auto fp = [] (const RenderResult& r)
+        {
+            juce::uint64 h = 1469598103934665603ull;
+            auto mixIn = [&h] (const void* p, size_t n) { auto* c = (const unsigned char*) p; for (size_t i = 0; i < n; ++i) { h ^= c[i]; h *= 1099511628211ull; } };
+            mixIn (&r.length, sizeof (r.length));
+            for (auto L : { RenderResult::Layer::mix, RenderResult::Layer::fx, RenderResult::Layer::music })
+                for (int ch = 0; ch < 2; ++ch)
+                    for (juce::int64 p = 0; p < r.length; ++p) { const float v = r.sampleAt (L, ch, p); mixIn (&v, sizeof (v)); }
+            if (r.base != nullptr)
+                for (juce::int64 p = 0; p < r.length; ++p) { const float v = r.base->mixAt (0, p); mixIn (&v, sizeof (v)); }
+            return h;
+        };
+        int k = 0;
+        for (auto& pr : factoryPresets())
+        {
+            DropModel m = model; m.moves = pr.moves;
+            std::cout << "H preset " << pr.name << " " << juce::String::toHexString ((juce::int64) fp (*renderDrop (m, an, 1))) << "\n";
+        }
+        for (int t = 0; t < numMoveTypes; ++t)
+            for (int mode = 0; mode < modeNames ((MoveType) t).size(); ++mode)
+                for (int variant = 0; variant < 3; ++variant)
+                {
+                    DropModel m = model;
+                    Move mv = defaultMove ((MoveType) t);
+                    mv.mode = mode;
+                    if (variant == 1) { mv.tensionLink = true; m.moves = factoryPresets()[1].moves; }
+                    if (variant == 2) { mv.customRegion = true; mv.regionStart = playsAfterDrop (mv.type) ? 1.0 : -6.0; mv.regionEnd = playsAfterDrop (mv.type) ? 5.0 : -2.0; m.zoneEnd = 32.0; }
+                    m.moves.push_back (mv);
+                    std::cout << "H " << (k++) << " " << juce::String::toHexString ((juce::int64) fp (*renderDrop (m, an, 1))) << "\n";
+                }
+        DropModel m = model; m.zoneStart = 0.0; m.zoneEnd = clip->audio.getNumSamples() / m.samplesPerBeat (sr); m.moves = factoryPresets()[2].moves;
+        std::cout << "H whole " << juce::String::toHexString ((juce::int64) fp (*renderDrop (m, an, 1))) << "\n";
+        return 0;
+    }
 
     // ---- detection
     const auto t0 = juce::Time::getMillisecondCounterHiRes();
@@ -1146,6 +1186,158 @@ int main (int argc, char** argv)
         std::cout << "heaviest render (4-minute capture, 32-bar build, every move): " << juce::String (tHeavy, 0)
                   << " ms; closing mid-render took at most " << juce::String (worstStop, 0) << " ms\n";
         if (worstStop > 1500.0) { std::cout << "FAIL: closing during a render is too slow\n"; ++failures; }
+    }
+
+    // ---- TRANSITIONS: several per song, IN-side moves, seams without clicks
+    {
+        auto pad = std::make_shared<ClipData>();
+        pad->sampleRate = sr;
+        pad->audio.setSize (2, clip->audio.getNumSamples());
+        for (int i = 0; i < pad->audio.getNumSamples(); ++i)
+        {
+            const double t = i / sr, two = juce::MathConstants<double>::twoPi;
+            const double env = 0.75 + 0.25 * std::sin (two * 0.3 * t);
+            double l = 0.0, r = 0.0;
+            const double fr[5] = { 55.0, 110.0, 220.0, 440.0, 1760.0 };
+            for (int k = 0; k < 5; ++k)
+            {
+                l += 0.08 * std::sin (two * fr[k] * t + k);
+                r += 0.08 * std::sin (two * fr[k] * t + k + 0.7);
+            }
+            pad->audio.setSample (0, i, (float) (l * env));
+            pad->audio.setSample (1, i, (float) (r * env));
+        }
+        auto hardEdges = [] (const juce::AudioBuffer<float>& y, int from, int to)
+        {
+            int count = 0;
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const float* a = y.getReadPointer (ch);
+                for (int i = juce::jmax (3, from); i < juce::jmin (to, y.getNumSamples()); ++i)
+                    if (std::abs (a[i] - 3.0 * a[i - 1] + 3.0 * a[i - 2] - a[i - 3]) > 0.02) { ++count; i += 32; }
+            }
+            return count;
+        };
+        auto rmsDiff = [] (const juce::AudioBuffer<float>& y, const juce::AudioBuffer<float>& x, juce::int64 a, juce::int64 b)
+        {
+            double acc = 0.0;
+            for (int ch = 0; ch < 2; ++ch)
+                for (auto i = a; i < b; ++i) { const double d = y.getSample (ch, (int) i) - x.getSample (ch, (int) i); acc += d * d; }
+            return std::sqrt (acc / juce::jmax<double> (1.0, 2.0 * (double) (b - a)));
+        };
+
+        int inFails = 0;
+        const double spb = model.samplesPerBeat (sr);
+        for (int t = 0; t < numMoveTypes; ++t)
+        {
+            const auto type = (MoveType) t;
+            if (! moveCanPlayIn (type)) continue;
+            const auto modes = modeNames (type);
+            for (int mode = 0; mode < modes.size(); ++mode)
+            {
+                DropModel m = model;
+                m.music = pad;
+                m.zoneStart = 8.0; m.zoneEnd = 16.0; m.inBeats = 8.0;
+                Move mv = defaultMove (type);
+                mv.mode = mode;
+                mv.onIn = true;
+                if (type == MoveType::Filter) mv.knob = mode == 1 || mode == 4 ? 0.55f : 0.35f;
+                m.moves = { mv };
+                auto r = renderDrop (m, nullptr, 1);
+                const auto y = full (*r);
+                const juce::String name = juce::String ("IN ") + mv.stackLabel() + " [" + modes[mode] + "]";
+                const auto seam = (juce::int64) (16.0 * spb), inEnd = (juce::int64) (24.0 * spb);
+                const double early = rmsDiff (y, pad->audio, seam + (juce::int64) (0.1 * spb), seam + (juce::int64) spb);
+                const double late = rmsDiff (y, pad->audio, inEnd - (juce::int64) spb, inEnd - (juce::int64) (0.2 * spb));
+                const double after = rmsDiff (y, pad->audio, inEnd + 10, juce::jmin<juce::int64> (inEnd + (juce::int64) (2 * spb), pad->audio.getNumSamples()));
+                const double outPart = rmsDiff (y, pad->audio, (juce::int64) (8.0 * spb), seam - 200);
+                // (bitcrushing makes hard edges by design: the OUT click check leaves it out too)
+                const int edges = type == MoveType::Bitcrush ? 0 : hardEdges (y, (int) seam - 2000, (int) inEnd + 4000);
+                if (! movePlaysIn (mv)) continue;   // a mode that only works before a seam
+                const bool atmos = type == MoveType::Atmos;   // a reverb tail can carry on a little
+                const bool ok = early > 0.002 && early > 1.5 * late && (after < (atmos ? 0.02 : 1.0e-6)) && outPart < 1.0e-6 && edges == 0;
+                if (! ok)
+                {
+                    std::cout << "  " << name.paddedRight (' ', 44) << "seam " << juce::String (early, 4) << " end " << juce::String (late, 4)
+                              << " after " << juce::String (after, 6) << " OUT " << juce::String (outPart, 6) << " edges " << edges << "\n";
+                    ++inFails;
+                }
+            }
+        }
+        std::cout << "IN-side moves (strong at the seam, fading out, no clicks, untouched after): " << inFails << " problems\n";
+        if (inFails > 0) { std::cout << "FAIL: IN-side moves\n"; failures += inFails; }
+
+        // two transitions in one song on the smooth pad: no clicks anywhere, nothing between them changes
+        {
+            DropModel m = model;
+            m.music = pad;
+            m.zoneStart = 20.0; m.zoneEnd = 28.0;   // the drop
+            m.moves = factoryPresets().front().moves;
+            Transition down;
+            down.id = 2;
+            down.kind = TransitionKind::Down;
+            down.zoneStart = 4.0; down.zoneEnd = 8.0; down.inBeats = 4.0;
+            down.moves = defaultTransitionMoves (TransitionKind::Down);
+            m.others = { down };
+            auto r = renderDrop (m, nullptr, 1);
+            const auto y = full (*r);
+            const int edges = hardEdges (y, 0, y.getNumSamples());
+            const double between = rmsDiff (y, pad->audio, (juce::int64) (12.0 * spb) + 10, (juce::int64) (20.0 * spb) - 10);
+            const double before = rmsDiff (y, pad->audio, 0, (juce::int64) (4.0 * spb) - 10);
+            std::cout << "two transitions (Down at 3.1, drop at 8.1): " << r->zones.size() << " zones, hard edges " << edges
+                      << ", change between them " << between << "\n";
+            if (r->zones.size() != 2 || edges > 0 || between > 1.0e-9 || before > 1.0e-9)
+            { std::cout << "FAIL: two transitions in one song\n"; ++failures; }
+            if (! checkBuffer (y, "two transitions")) ++failures;
+
+            // the order the transitions are stored in doesn't matter
+            DropModel swapped = m;
+            swapped.zoneStart = down.zoneStart; swapped.zoneEnd = down.zoneEnd; swapped.inBeats = down.inBeats;
+            swapped.moves = down.moves; swapped.kind = down.kind; swapped.transitionId = 2;
+            Transition drop; drop.id = 1; drop.zoneStart = 20.0; drop.zoneEnd = 28.0; drop.moves = m.moves; drop.tension = m.tension;
+            swapped.others = { drop };
+            auto r2 = renderDrop (swapped, nullptr, 1);
+            bool same = r2->length == r->length;
+            for (juce::int64 i = 0; same && i < r->length; ++i) same = r->mixAt (0, i) == r2->mixAt (0, i) && r->mixAt (1, i) == r2->mixAt (1, i);
+            std::cout << "  same song whichever transition is being edited: " << (same ? "yes" : "NO") << "\n";
+            if (! same) { std::cout << "FAIL: editing a different transition changed the song\n"; ++failures; }
+
+            // the zone cache: re-rendering with one transition changed reuses the other, and gives
+            // exactly what a fresh render does
+            ZoneCache cache;
+            renderDrop (m, nullptr, 1, &cache);
+            DropModel edited = m;
+            edited.moves[0].knob = 0.33f;
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            auto rc = renderDrop (edited, nullptr, 1, &cache);
+            const auto tCached = juce::Time::getMillisecondCounterHiRes() - t0;
+            auto rf = renderDrop (edited, nullptr, 1);
+            bool cacheSame = rc->length == rf->length;
+            for (juce::int64 i = 0; cacheSame && i < rf->length; ++i) cacheSame = rc->mixAt (0, i) == rf->mixAt (0, i) && rc->fx.getNumSamples() == rf->fx.getNumSamples();
+            std::cout << "  zone cache: re-render after editing one transition " << juce::String (tCached, 1) << " ms, identical to a fresh render: "
+                      << (cacheSame ? "yes" : "NO") << "\n";
+            if (! cacheSame) { std::cout << "FAIL: zone cache\n"; ++failures; }
+        }
+
+        // fitting a transition between its neighbours
+        {
+            Transition a; a.zoneStart = 8.0; a.zoneEnd = 16.0; a.inBeats = 4.0;      // ends at 20
+            Transition b; b.zoneStart = 40.0; b.zoneEnd = 48.0;
+            std::vector<Transition> others { a, b };
+            double zs = 10.0, ze = 32.0, in = 16.0;
+            fitTransition (zs, ze, in, others, 64.0);
+            const bool ok1 = zs == 20.0 && ze == 32.0 && in == 8.0;
+            double zs2 = 30.0, ze2 = 44.0, in2 = 0.0;   // seam dragged into b
+            fitTransition (zs2, ze2, in2, others, 64.0);
+            const bool ok2 = ze2 <= 40.0 && zs2 >= 20.0 && zs2 < ze2;
+            double zs3 = -5.0, ze3 = 1.0e9, in3 = std::numeric_limits<double>::quiet_NaN();
+            std::vector<Transition> none;
+            fitTransition (zs3, ze3, in3, none, 64.0);
+            const bool ok3 = zs3 == 0.0 && std::abs (ze3 - 64.0) < 0.01 && in3 == 0.0;
+            std::cout << "fitTransition: " << (ok1 && ok2 && ok3 ? "ok" : "WRONG") << " (" << zs << "," << ze << "," << in << " / "
+                      << zs2 << "," << ze2 << "," << in2 << ")\n";
+            if (! (ok1 && ok2 && ok3)) { std::cout << "FAIL: fitTransition\n"; ++failures; }
+        }
     }
 
     // ---- lengths in seconds: the same length whatever the tempo

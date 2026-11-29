@@ -13,6 +13,30 @@ namespace
     }
 }
 
+std::vector<Move> defaultTransitionMoves (TransitionKind k)
+{
+    using T = MoveType;
+    switch (k)
+    {
+        case TransitionKind::Up:
+            return factoryPresets().front().moves;
+        case TransitionKind::Down:   // out of a drop: darken and echo away, then let the new section open up
+            return {
+                mk (T::Filter,     [] (Move& m) { m.mode = 0; m.knob = 0.5f; m.knob2 = 0.35f; }),
+                mk (T::DelayThrow, [] (Move& m) { m.mode = 0; m.knob = 0.6f; }),
+                mk (T::Filter,     [] (Move& m) { m.mode = 1; m.knob = 0.45f; m.knob2 = 0.3f; m.onIn = true; }) };
+        case TransitionKind::Switch: // same energy: a quick flip on the bar line
+            return {
+                mk (T::Reverse, [] (Move& m) { m.division = 4; m.knob = 0.8f; }),
+                mk (T::Gap,     [] (Move& m) { m.division = 2; }),
+                mk (T::Impact,  [] (Move& m) { m.mode = 1; m.knob = 0.5f; }) };
+    }
+    return {};
+}
+
+double defaultOutBeats (TransitionKind k, double bpb) { return k == TransitionKind::Up ? 4.0 * bpb : (k == TransitionKind::Down ? 2.0 * bpb : bpb); }
+double defaultInBeats (TransitionKind k, double bpb)  { return k == TransitionKind::Up ? 0.0 : (k == TransitionKind::Down ? 2.0 * bpb : bpb); }
+
 std::vector<Preset> factoryPresets()
 {
     using T = MoveType;

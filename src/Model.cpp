@@ -252,6 +252,8 @@ bool moveHasRamp (const Move& m)
 double shapeCurve (const Move& m, double t, double autoPow)
 {
     t = juce::jlimit (0.0, 1.0, t);
+    if (movePlaysIn (m))
+        t = 1.0 - t;   // IN side: full at the seam, fading out across the new section
     switch (m.curve)
     {
         case curveLinear:  return t;
@@ -405,6 +407,8 @@ juce::ValueTree Move::toTree() const
     }
     if (tensionLink)
         t.setProperty ("tensionLink", true, nullptr);
+    if (onIn)
+        t.setProperty ("onIn", true, nullptr);
     if (locked)
         t.setProperty ("locked", true, nullptr);
     if (inSeconds)
@@ -447,6 +451,7 @@ Move Move::fromTree (const juce::ValueTree& t)
     m.seed      = (juce::uint32) (int) t.getProperty ("seed", 1);
     m.tensionLink = t.getProperty ("tensionLink", false);
     m.locked = t.getProperty ("locked", false);
+    m.onIn = (bool) t.getProperty ("onIn", false) && moveCanPlayIn (m.type);
     m.inSeconds = t.getProperty ("inSeconds", false);
     m.seconds = juce::jlimit (0.05f, 60.0f, (float) t.getProperty ("seconds", 2.0f));
     m.sampleId = t.getProperty ("sampleId").toString();
@@ -478,7 +483,7 @@ bool Move::operator== (const Move& o) const
         && customRegion == o.customRegion && (! customRegion || (regionStart == o.regionStart && regionEnd == o.regionEnd))
         && curve == o.curve && (curve != curveCustom || curvePoints == o.curvePoints) && tensionLink == o.tensionLink && locked == o.locked
         && patternOn == o.patternOn && pattern == o.pattern && sampleId == o.sampleId
-        && inSeconds == o.inSeconds && (! inSeconds || seconds == o.seconds);
+        && inSeconds == o.inSeconds && (! inSeconds || seconds == o.seconds) && onIn == o.onIn;
 }
 
 juce::String keyName (int tonic, bool minor)
@@ -548,6 +553,89 @@ juce::String formatLength (double beats, double bpb)
     s << (isInt (restBeats) ? juce::String ((int) std::round (restBeats)) : juce::String (restBeats, 2))
       << (std::abs (restBeats - 1.0) < 1.0e-6 ? " BEAT" : " BEATS");
     return s;
+}
+
+} // namespace km
+
+namespace km
+{
+
+juce::StringArray transitionKindNames()
+{
+    return { "UP (BUILD INTO)", "DOWN (BREAK OUT)", "SWITCH (SAME ENERGY)" };
+}
+
+juce::String transitionKindShort (TransitionKind k)
+{
+    switch (k)
+    {
+        case TransitionKind::Up:     return "UP";
+        case TransitionKind::Down:   return "DOWN";
+        case TransitionKind::Switch: return "SWITCH";
+    }
+    return "UP";
+}
+
+juce::ValueTree Transition::toTree() const
+{
+    juce::ValueTree t ("TRANSITION");
+    t.setProperty ("id", id, nullptr);
+    t.setProperty ("kind", (int) kind, nullptr);
+    t.setProperty ("zoneStart", zoneStart, nullptr);
+    t.setProperty ("zoneEnd", zoneEnd, nullptr);
+    t.setProperty ("inBeats", inBeats, nullptr);
+    t.setProperty ("presetName", presetName, nullptr);
+    t.setProperty ("presetDirty", presetDirty, nullptr);
+    juce::ValueTree mv ("MOVES");
+    for (auto& m : moves) mv.appendChild (m.toTree(), nullptr);
+    t.appendChild (mv, nullptr);
+    juce::ValueTree tn ("TENSION");
+    tn.appendChild (tension.toTree(), nullptr);
+    t.appendChild (tn, nullptr);
+    return t;
+}
+
+Transition Transition::fromTree (const juce::ValueTree& t)
+{
+    Transition x;
+    x.id = juce::jmax (1, (int) t.getProperty ("id", 1));
+    x.kind = (TransitionKind) juce::jlimit (0, numTransitionKinds - 1, (int) t.getProperty ("kind", 0));
+    auto finite = [] (double v, double fallback) { return std::isfinite (v) ? v : fallback; };
+    x.zoneStart = juce::jmax (0.0, finite (t.getProperty ("zoneStart", 0.0), 0.0));
+    x.zoneEnd = juce::jmax (x.zoneStart + 0.25, finite (t.getProperty ("zoneEnd", x.zoneStart + 16.0), x.zoneStart + 16.0));
+    x.inBeats = juce::jlimit (0.0, 256.0, finite (t.getProperty ("inBeats", 0.0), 0.0));
+    x.presetName = t.getProperty ("presetName", x.presetName).toString();
+    x.presetDirty = t.getProperty ("presetDirty", true);
+    if (auto mv = t.getChildWithName ("MOVES"); mv.isValid())
+        for (auto c : mv)
+            if (c.hasType ("MOVE")) x.moves.push_back (Move::fromTree (c));
+    if (auto tn = t.getChildWithName ("TENSION"); tn.isValid() && tn.getNumChildren() > 0)
+        x.tension = Move::fromTree (tn.getChild (0));
+    return x;
+}
+
+void fitTransition (double& zs, double& ze, double& in, const std::vector<Transition>& others, double clipBeats)
+{
+    if (! std::isfinite (zs)) zs = 0.0;
+    if (! std::isfinite (ze)) ze = clipBeats;
+    if (! std::isfinite (in)) in = 0.0;
+    ze = juce::jlimit (0.25, juce::jmax (0.25, clipBeats + 1.0e-3), ze);
+    double prevEnd = 0.0, nextStart = clipBeats + 1.0e-3;
+    for (auto& o : others)
+    {
+        if (o.zoneEnd < ze) prevEnd = juce::jmax (prevEnd, o.endBeats());
+        else                nextStart = juce::jmin (nextStart, o.zoneStart);
+    }
+    if (ze > nextStart) ze = juce::jmax (prevEnd + 0.25, nextStart);   // keep the seam before the next one
+    zs = juce::jlimit (juce::jmin (prevEnd, ze - 0.25), ze - 0.25, zs);
+    zs = juce::jmax (0.0, zs);
+    in = juce::jlimit (0.0, juce::jmax (0.0, juce::jmin (nextStart, clipBeats) - ze), in);
+}
+
+bool Transition::operator== (const Transition& o) const
+{
+    return id == o.id && kind == o.kind && zoneStart == o.zoneStart && zoneEnd == o.zoneEnd && inBeats == o.inBeats
+        && moves == o.moves && tension == o.tension;
 }
 
 } // namespace km

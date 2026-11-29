@@ -506,10 +506,7 @@ void KoolaidProcessor::modelChanged (bool markPresetDirty)
     assignUids (model.moves);
     const double clipBeats = model.clipLengthBeats();
     if (clipBeats > 0)
-    {
-        model.zoneEnd = juce::jlimit (0.25, clipBeats + 1.0e-3, model.zoneEnd);
-        model.zoneStart = juce::jlimit (0.0, model.zoneEnd - 0.25, model.zoneStart);
-    }
+        fitTransition (model.zoneStart, model.zoneEnd, model.inBeats, model.others, clipBeats);
     updatePlayRange();
     requestRender();
 }
@@ -694,6 +691,12 @@ void KoolaidProcessor::rebuildClips()
 void KoolaidProcessor::setDefaultZone()
 {
     const double clipBeats = model.clipLengthBeats();
+    // other transitions stay where they are if they still fit the new audio
+    model.others.erase (std::remove_if (model.others.begin(), model.others.end(),
+                                        [clipBeats] (const Transition& t) { return t.endBeats() > clipBeats + 1.0e-3; }),
+                        model.others.end());
+    if (! model.others.empty() && model.zoneEnd <= clipBeats + 1.0e-3)
+        return;
     const double bpb = model.beatsPerBar();
     double end = std::floor (clipBeats / bpb + 1.0e-3) * bpb;
     if (end <= 0) end = clipBeats;
@@ -765,7 +768,9 @@ void KoolaidProcessor::clearMoveSample (int uid)
 void KoolaidProcessor::restoreMissingSamples()
 {
     // moves from a preset (or a project whose sample is gone) point at a file on disk
-    for (auto* list : { &model.moves, &abSlots[0].moves, &abSlots[1].moves })
+    std::vector<std::vector<Move>*> lists { &model.moves, &abSlots[0].moves, &abSlots[1].moves };
+    for (auto& t : model.others) lists.push_back (&t.moves);
+    for (auto* list : lists)
         for (auto& m : *list)
         {
             if (! m.hasSample() || sampleSources.count (m.sampleId) > 0 || m.samplePath.isEmpty()) continue;
@@ -1012,6 +1017,16 @@ void KoolaidProcessor::getStateInformation (juce::MemoryBlock& destData)
         tn.appendChild (tt, nullptr);
         t.appendChild (tn, nullptr);
     }
+    // TRANSITIONS: the edited one is stored like a single drop (older versions load just that)
+    t.setProperty ("transitionId", model.transitionId, nullptr);
+    t.setProperty ("kind", (int) model.kind, nullptr);
+    t.setProperty ("inBeats", model.inBeats, nullptr);
+    if (! model.others.empty())
+    {
+        juce::ValueTree tr ("TRANSITIONS");
+        for (auto& o : model.others) tr.appendChild (o.toTree(), nullptr);
+        t.appendChild (tr, nullptr);
+    }
     t.setProperty ("abActive", abActive, nullptr);
     const int other = 1 - abActive;
     if (abUsed[other])
@@ -1024,6 +1039,8 @@ void KoolaidProcessor::getStateInformation (juce::MemoryBlock& destData)
         ab.setProperty ("sensHats", e.sensHats, nullptr);
         ab.setProperty ("presetName", e.presetName, nullptr);
         ab.setProperty ("presetDirty", e.presetDirty, nullptr);
+        ab.setProperty ("kind", (int) e.kind, nullptr);
+        ab.setProperty ("inBeats", e.inBeats, nullptr);
         ab.appendChild (movesToTree (e.moves), nullptr);
         t.appendChild (ab, nullptr);
     }
@@ -1048,6 +1065,7 @@ void KoolaidProcessor::getStateInformation (juce::MemoryBlock& destData)
     {
         std::set<juce::String> used;
         for (auto& m : model.moves) if (m.hasSample()) used.insert (m.sampleId);
+        for (auto& o : model.others) for (auto& m : o.moves) if (m.hasSample()) used.insert (m.sampleId);
         for (auto& m : model.templates) if (m.hasSample()) used.insert (m.sampleId);
         if (abUsed[1 - abActive])
             for (auto& m : abSlots[1 - abActive].moves) if (m.hasSample()) used.insert (m.sampleId);
@@ -1105,6 +1123,28 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
         model.tension = Move::fromTree (tn.getChild (0));
 
     model.moves = movesFromTree (t.getChildWithName ("MOVES"));
+    model.transitionId = juce::jmax (1, (int) t.getProperty ("transitionId", 1));
+    model.kind = (TransitionKind) juce::jlimit (0, numTransitionKinds - 1, (int) t.getProperty ("kind", 0));
+    {
+        const double in = t.getProperty ("inBeats", 0.0);
+        model.inBeats = std::isfinite (in) ? juce::jlimit (0.0, 256.0, in) : 0.0;
+    }
+    model.others.clear();
+    if (auto tr = t.getChildWithName ("TRANSITIONS"); tr.isValid())
+        for (auto c : tr)
+            if (c.hasType ("TRANSITION") && model.others.size() < 64)
+            {
+                auto o = Transition::fromTree (c);
+                const bool clash = o.id == model.transitionId
+                                || std::any_of (model.others.begin(), model.others.end(), [&] (const Transition& x) { return x.id == o.id; });
+                if (clash)
+                {
+                    int maxId = model.transitionId;
+                    for (auto& x : model.others) maxId = juce::jmax (maxId, x.id);
+                    o.id = maxId + 1;
+                }
+                model.others.push_back (std::move (o));
+            }
     if (auto tmpl = t.getChildWithName ("TEMPLATES"); tmpl.isValid())
         for (auto c : tmpl)
         {
@@ -1156,6 +1196,10 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
         e.sensHats = ab.getProperty ("sensHats", model.sensHats);
         e.presetName = ab.getProperty ("presetName", settings.presetName);
         e.presetDirty = ab.getProperty ("presetDirty", true);
+        e.kind = (TransitionKind) juce::jlimit (0, numTransitionKinds - 1, (int) ab.getProperty ("kind", (int) model.kind));
+        e.inBeats = juce::jlimit (0.0, 256.0, (double) ab.getProperty ("inBeats", model.inBeats));
+        e.tension = model.tension;
+        e.transitionId = model.transitionId;
         abUsed[1 - abActive] = true;
     }
 
@@ -1202,7 +1246,8 @@ juce::MemoryBlock KoolaidProcessor::encodedAudio (const SourcePtr& src)
 bool EditState::sameEdit (const EditState& o) const
 {
     if (moves.size() != o.moves.size() || zoneStart != o.zoneStart || zoneEnd != o.zoneEnd
-        || sens808 != o.sens808 || sensHats != o.sensHats || ! (tension == o.tension))
+        || sens808 != o.sens808 || sensHats != o.sensHats || ! (tension == o.tension)
+        || kind != o.kind || inBeats != o.inBeats || transitionId != o.transitionId || ! (others == o.others))
         return false;
     for (size_t i = 0; i < moves.size(); ++i)
         if (! (moves[i] == o.moves[i])) return false;
@@ -1223,12 +1268,23 @@ EditState KoolaidProcessor::captureEdit() const
     e.tension = model.tension;
     e.presetName = settings.presetName;
     e.presetDirty = settings.presetDirty;
+    e.kind = model.kind;
+    e.inBeats = model.inBeats;
+    e.transitionId = model.transitionId;
+    e.others = model.others;
     return e;
 }
 
-void KoolaidProcessor::restoreEdit (const EditState& e)
+void KoolaidProcessor::restoreEdit (const EditState& e, bool wholeSong)
 {
     restoring = true;
+    model.kind = e.kind;
+    model.inBeats = e.inBeats;
+    if (wholeSong)
+    {
+        model.transitionId = e.transitionId;
+        model.others = e.others;
+    }
     model.moves = e.moves;
     model.templates = e.templates;
     model.zoneStart = e.zoneStart;
@@ -1294,13 +1350,139 @@ void KoolaidProcessor::switchAB (int slot)
         abUsed[slot] = true;
     }
     abActive = slot;
-    restoreEdit (abSlots[slot]);
+    restoreEdit (abSlots[slot], false);
 }
 
 void KoolaidProcessor::copyABToOther()
 {
     abSlots[1 - abActive] = captureEdit();
     abUsed[1 - abActive] = true;
+}
+
+//============================================================================== transitions
+Transition KoolaidProcessor::activeTransition() const
+{
+    Transition t;
+    t.id = model.transitionId;
+    t.kind = model.kind;
+    t.zoneStart = model.zoneStart;
+    t.zoneEnd = model.zoneEnd;
+    t.inBeats = model.inBeats;
+    t.moves = model.moves;
+    t.tension = model.tension;
+    t.presetName = settings.presetName;
+    t.presetDirty = settings.presetDirty;
+    return t;
+}
+
+std::vector<Transition> KoolaidProcessor::getTransitions() const
+{
+    auto all = model.others;
+    all.push_back (activeTransition());
+    std::stable_sort (all.begin(), all.end(), [] (const Transition& a, const Transition& b) { return a.zoneEnd < b.zoneEnd; });
+    return all;
+}
+
+void KoolaidProcessor::loadTransition (const Transition& t)
+{
+    model.transitionId = t.id;
+    model.kind = t.kind;
+    model.zoneStart = t.zoneStart;
+    model.zoneEnd = t.zoneEnd;
+    model.inBeats = t.inBeats;
+    model.moves = t.moves;
+    for (auto& m : model.moves) m.uid = 0;
+    model.tension = t.tension;
+    settings.presetName = t.presetName;
+    settings.presetDirty = t.presetDirty;
+}
+
+void KoolaidProcessor::selectTransition (int id)
+{
+    if (id == model.transitionId) return;
+    auto it = std::find_if (model.others.begin(), model.others.end(), [id] (const Transition& t) { return t.id == id; });
+    if (it == model.others.end()) return;
+    const Transition next = *it;
+    *it = activeTransition();   // the edited one goes back into the song
+    loadTransition (next);
+    abUsed[0] = abUsed[1] = false;   // A/B compares versions of one transition
+    restoring = true;                // choosing what to edit isn't an edit
+    modelChanged (false);
+    restoring = false;
+    committed = captureEdit();
+    if (onModelReplaced) onModelReplaced();
+}
+
+int KoolaidProcessor::addTransition (double seam, TransitionKind kind)
+{
+    const double clipBeats = model.clipLengthBeats();
+    if (clipBeats <= 0.0) return 0;
+    auto all = getTransitions();
+    // the free gap around the seam
+    double lo = 0.0, hi = clipBeats;
+    for (auto& t : all)
+    {
+        if (seam > t.zoneStart - 1.0e-6 && seam < t.endBeats() + 1.0e-6)
+            return 0;   // inside an existing transition
+        if (t.endBeats() <= seam) lo = juce::jmax (lo, t.endBeats());
+        else                      hi = juce::jmin (hi, t.zoneStart);
+    }
+    if (seam - lo < 0.25) return 0;
+    const double bpb = model.beatsPerBar();
+    Transition t;
+    for (auto& x : all) t.id = juce::jmax (t.id, x.id + 1);
+    t.kind = kind;
+    t.zoneEnd = seam;
+    t.zoneStart = juce::jmax (lo, seam - defaultOutBeats (kind, bpb));
+    t.inBeats = juce::jmin (hi - seam, defaultInBeats (kind, bpb));
+    t.moves = defaultTransitionMoves (kind);
+    t.tension = model.tension;
+    t.presetName = kind == TransitionKind::Up ? "Big Drop Energy" : (kind == TransitionKind::Down ? "Break Out" : "Quick Switch");
+    t.presetDirty = true;
+
+    model.others.push_back (activeTransition());
+    loadTransition (t);
+    abUsed[0] = abUsed[1] = false;
+    modelChanged (false);   // an undoable edit
+    if (onModelReplaced) onModelReplaced();
+    return t.id;
+}
+
+void KoolaidProcessor::removeTransition (int id)
+{
+    if (model.others.empty()) return;
+    if (id == model.transitionId)
+    {
+        // edit the nearest remaining one instead
+        auto best = model.others.begin();
+        for (auto it = model.others.begin(); it != model.others.end(); ++it)
+            if (std::abs (it->zoneEnd - model.zoneEnd) < std::abs (best->zoneEnd - model.zoneEnd)) best = it;
+        const Transition next = *best;
+        model.others.erase (best);
+        loadTransition (next);
+        abUsed[0] = abUsed[1] = false;
+    }
+    else
+    {
+        model.others.erase (std::remove_if (model.others.begin(), model.others.end(), [id] (const Transition& t) { return t.id == id; }),
+                            model.others.end());
+    }
+    modelChanged (false);
+    if (onModelReplaced) onModelReplaced();
+}
+
+void KoolaidProcessor::setTransitionKind (TransitionKind k, bool withStack)
+{
+    if (k == model.kind && ! withStack) return;
+    model.kind = k;
+    if (withStack)
+    {
+        const double bpb = model.beatsPerBar();
+        model.moves = defaultTransitionMoves (k);
+        model.zoneStart = model.zoneEnd - defaultOutBeats (k, bpb);
+        model.inBeats = defaultInBeats (k, bpb);
+    }
+    modelChanged (true);
 }
 
 //==============================================================================

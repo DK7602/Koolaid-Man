@@ -8,202 +8,49 @@ namespace km
 {
 
 
-ResultPtr renderDrop (const DropModel& model, AnalysisPtr analysis, int version)
+namespace
 {
-    auto res = std::make_shared<RenderResult>();
-    res->version = version;
-    res->analysis = analysis;
-    if (model.music == nullptr || model.music->audio.getNumSamples() == 0)
-        return res;
+    /** One transition as the renderer sees it. */
+    struct ZoneSpec
+    {
+        int id = 0;
+        TransitionKind kind = TransitionKind::Up;
+        double zoneStart = 0.0, zoneEnd = 0.0, inBeats = 0.0;
+        std::vector<Move> moves;
+        Move tension;
+        bool active = false;
 
-    const auto& clip = model.music->audio;
-    const double sr = model.music->sampleRate;
-    const double spb = model.samplesPerBeat (sr);
-    const int clipLen = clip.getNumSamples();
-
-    res->source = model.music;
-    res->sampleRate = sr;
-    res->samplesPerBeat = spb;
-    res->zoneStart = juce::jlimit<juce::int64> (0, clipLen, (juce::int64) std::llround (model.zoneStart * spb));
-    res->zoneEnd = juce::jlimit<juce::int64> (res->zoneStart, clipLen, (juce::int64) std::llround (model.zoneEnd * spb));
-
-    // Impact / Sub Boom ring past the drop. If the audio ends there, add a tail
-    // (rounded up to whole bars so exports still land on the grid).
-    int tail = 0;
-    for (auto& m : model.moves)
-        if (m.enabled && playsAfterDrop (m.type))
+        bool sameSound (const ZoneSpec& o) const
         {
-            const double endBeats = m.customRegion ? juce::jmax (0.25, m.regionEnd) : afterDropTailBeats (m, model.beatsPerBar(), model.bpm);
-            tail = juce::jmax (tail, (int) std::llround (endBeats * spb));
+            return zoneStart == o.zoneStart && zoneEnd == o.zoneEnd && inBeats == o.inBeats && moves == o.moves && tension == o.tension;
         }
-    int total = clipLen;
-    if (res->zoneEnd + tail > clipLen + 8)   // (a few samples of rounding mustn't add a whole extra bar)
-    {
-        const double barSamples = model.beatsPerBar() * spb;
-        total = (int) std::llround (std::ceil ((res->zoneEnd + tail) / barSamples - 1.0e-6) * barSamples);
-    }
-    res->postLength = tail;
-    res->length = total;
+    };
 
-    // only [regionStart, total) is stored; before that the output is the untouched clip
-    const int R = (int) res->zoneStart;
-    res->regionStart = R;
-    const int regionLen = total - R;
-    res->mix.setSize (2, regionLen);
-    res->fx.setSize (2, regionLen);
-    res->mix.clear();
-    res->fx.clear();
-    for (int ch = 0; ch < 2; ++ch)
-        res->mix.copyFrom (ch, 0, clip, juce::jmin (ch, clip.getNumChannels() - 1), R, clipLen - R);
-
-    const int n = (int) (res->zoneEnd - res->zoneStart);
-    if (n < 64)
+    std::vector<ZoneSpec> zonesOf (const DropModel& model)
     {
-        res->music.makeCopyOf (res->mix);
-        return res;
+        std::vector<ZoneSpec> z;
+        z.push_back ({ model.transitionId, model.kind, model.zoneStart, model.zoneEnd, model.inBeats, model.moves, model.tension, true });
+        for (auto& t : model.others)
+            z.push_back ({ t.id, t.kind, t.zoneStart, t.zoneEnd, t.inBeats, t.moves, t.tension, false });
+        return z;
     }
 
-    juce::AudioBuffer<float> main (2, n), fx (2, n);
-    fx.clear();
-    for (int ch = 0; ch < 2; ++ch)
-        main.copyFrom (ch, 0, res->mix, ch, 0, n);
-
-    MoveContext ctx;
-    ctx.sampleRate = sr;
-    ctx.samplesPerBeat = spb;
-    ctx.beatsPerBar = model.beatsPerBar();
-    ctx.zoneStartInClip = res->zoneStart;
-    ctx.dropInClip = res->zoneEnd;
-    ctx.clip = &clip;
-    ctx.drums = analysis.get();
+    /** A transition's processed audio: [start, start + mix.getNumSamples()) of the output. */
+    struct Segment
     {
-        const auto key = model.effectiveKey (analysis != nullptr ? analysis->key : KeyInfo {});
-        ctx.tonic = key.found ? key.tonic : -1;
-    }
-
-    // reference levels of the untouched zone
-    {
-        double ss = 0.0, ls = 0.0;
-        float pk = 0.0f;
-        juce::IIRFilter lp1, lp2;
-        lp1.setCoefficients (juce::IIRCoefficients::makeLowPass (sr, 120.0));
-        lp2.setCoefficients (juce::IIRCoefficients::makeLowPass (sr, 120.0));
-        for (int i = 0; i < n; ++i)
-        {
-            const float l = main.getSample (0, i), r = main.getSample (1, i);
-            ss += 0.5 * ((double) l * l + (double) r * r);
-            pk = juce::jmax (pk, std::abs (l), std::abs (r));
-            const float lo = lp2.processSingleSampleRaw (lp1.processSingleSampleRaw (0.5f * (l + r)));
-            ls += (double) lo * lo;
-        }
-        ctx.refRms = (float) juce::jmax (1.0e-4, std::sqrt (ss / n));
-        ctx.refPeak = juce::jlimit (0.05f, 1.0f, pk);
-        ctx.lowRms = (float) juce::jmax (1.0e-4, std::sqrt (ls / n));
-    }
-    const juce::AudioBuffer<float> original (main);
-
-    for (auto& m : model.moves)
-    {
-        if (juce::Thread::currentThreadShouldExit())   // closing: stop now, this result is thrown away
-            return res;
-        if (! m.enabled || playsAfterDrop (m.type))
-            continue;
-
-        // Tension: a linked move fades in along the tension curve across the build
-        std::unique_ptr<juce::AudioBuffer<float>> preMain, preFx;
-        if (m.tensionLink)
-        {
-            preMain = std::make_unique<juce::AudioBuffer<float>> (main);
-            preFx = std::make_unique<juce::AudioBuffer<float>> (fx);
-        }
-
-        ctx.userSample = nullptr;
-        if (m.hasSample())
-            if (auto it = model.samples.find (m.sampleId); it != model.samples.end() && it->second != nullptr)
-                ctx.userSample = it->second.get();
-
-        if (! m.customRegion)
-            applyMove (m, ctx, main, fx);
-        else
-        {
-            // Timeline: run the move on its own slice of the build, then crossfade it in and out
-            const double zoneBeats = n / spb;
-            const int s0 = (int) std::llround (juce::jlimit (0.0, zoneBeats, zoneBeats + m.regionStart) * spb);
-            const int s1 = (int) std::llround (juce::jlimit (0.0, zoneBeats, zoneBeats + m.regionEnd) * spb);
-            const int len = s1 - s0;
-            if (len >= 64)
-            {
-                juce::AudioBuffer<float> sm (2, len), sf (2, len);
-                for (int ch = 0; ch < 2; ++ch)
-                {
-                    sm.copyFrom (ch, 0, main, ch, s0, len);
-                    sf.copyFrom (ch, 0, fx, ch, s0, len);
-                }
-                const juce::AudioBuffer<float> beforeMain (sm), beforeFx (sf);
-                MoveContext sc = ctx;
-                sc.zoneStartInClip = ctx.zoneStartInClip + s0;
-                sc.lengthOverride = len / spb;
-                applyMove (m, sc, sm, sf);
-                const int xf = juce::jmin (len / 4, (int) (0.005 * sr) + 1);
-                for (int ch = 0; ch < 2; ++ch)
-                {
-                    for (int i = 0; i < xf; ++i)
-                    {
-                        const float a = (float) i / xf;
-                        if (s0 > 0)
-                        {
-                            sm.setSample (ch, i, beforeMain.getSample (ch, i) * (1.0f - a) + sm.getSample (ch, i) * a);
-                            sf.setSample (ch, i, beforeFx.getSample (ch, i) * (1.0f - a) + sf.getSample (ch, i) * a);
-                        }
-                        if (s1 < n)
-                        {
-                            const int k = len - 1 - i;
-                            sm.setSample (ch, k, beforeMain.getSample (ch, k) * (1.0f - a) + sm.getSample (ch, k) * a);
-                            sf.setSample (ch, k, beforeFx.getSample (ch, k) * (1.0f - a) + sf.getSample (ch, k) * a);
-                        }
-                    }
-                    main.copyFrom (ch, s0, sm, ch, 0, len);
-                    fx.copyFrom (ch, s0, sf, ch, 0, len);
-                }
-            }
-        }
-
-        if (m.tensionLink)
-        {
-            for (int i = 0; i < n; ++i)
-            {
-                const float w = (float) shapeCurve (model.tension, (double) i / n, 1.0);
-                for (int ch = 0; ch < 2; ++ch)
-                {
-                    const float pm = preMain->getSample (ch, i), pf = preFx->getSample (ch, i);
-                    main.setSample (ch, i, pm + (main.getSample (ch, i) - pm) * w);
-                    fx.setSample (ch, i, pf + (fx.getSample (ch, i) - pf) * w);
-                }
-            }
-        }
-    }
-
-    // The build starts without a click: fade from the untouched audio into the processed
-    // build over 5 ms (a gate, pitch shift or filter can't switch in mid-waveform)
-    {
-        const int entry = juce::jmin (n / 4, (int) (0.005 * sr) + 1);
-        for (int ch = 0; ch < 2; ++ch)
-        {
-            auto* mm = main.getWritePointer (ch);
-            auto* ff = fx.getWritePointer (ch);
-            auto* oo = original.getReadPointer (ch);
-            for (int i = 0; i < entry; ++i)
-            {
-                const float a = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * (float) i / (float) entry);
-                mm[i] = oo[i] + (mm[i] - oo[i]) * a;
-                ff[i] *= a;
-            }
-        }
-    }
+        bool valid = false;
+        juce::int64 start = 0, zoneEnd = 0, total = 0;
+        int tail = 0, inLength = 0;
+        juce::AudioBuffer<float> mix, music, fx;
+        float limiterDb = 0.0f;
+    };
 
     // Loudness guard: a build should rise, not jump. Each beat may be at most ~3.5 dB above
     // the original audio (or the zone's average, whichever is louder); smooth gain between beats.
+    void loudnessGuard (juce::AudioBuffer<float>& main, juce::AudioBuffer<float>& fx, const juce::AudioBuffer<float>& original,
+                        double spb, float refRms)
     {
+        const int n = main.getNumSamples();
         const int beat = juce::jmax (256, (int) spb);
         const int numBeats = (n + beat - 1) / beat;
         auto rmsOf = [&] (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>* b, int s0, int len)
@@ -222,127 +69,544 @@ ResultPtr renderDrop (const DropModel& model, AnalysisPtr analysis, int version)
         for (int b = 0; b < numBeats; ++b)
         {
             const int s0 = b * beat, len = juce::jmin (beat, n - s0);
-            const double allowed = juce::jmax (rmsOf (original, nullptr, s0, len), (double) ctx.refRms) * allowance;
+            const double allowed = juce::jmax (rmsOf (original, nullptr, s0, len), (double) refRms) * allowance;
             const double out = rmsOf (main, &fx, s0, len);
             gains[(size_t) b] = out > allowed ? (float) (allowed / out) : 1.0f;
         }
         bool any = false;
         for (auto gval : gains) any |= gval < 0.999f;
-        if (any)
+        if (! any)
+            return;
+        for (int i = 0; i < n; ++i)
         {
-            for (int i = 0; i < n; ++i)
+            // interpolate between beat centres
+            const float pos = ((float) i - beat * 0.5f) / (float) beat;
+            const int b0 = juce::jlimit (0, numBeats - 1, (int) std::floor (pos));
+            const int b1 = juce::jmin (numBeats - 1, b0 + 1);
+            const float f = juce::jlimit (0.0f, 1.0f, pos - (float) b0);
+            const float gval = gains[(size_t) b0] * (1.0f - f) + gains[(size_t) b1] * f;
+            for (int ch = 0; ch < 2; ++ch)
             {
-                // interpolate between beat centres
-                const float pos = ((float) i - beat * 0.5f) / (float) beat;
-                const int b0 = juce::jlimit (0, numBeats - 1, (int) std::floor (pos));
-                const int b1 = juce::jmin (numBeats - 1, b0 + 1);
-                const float f = juce::jlimit (0.0f, 1.0f, pos - (float) b0);
-                const float gval = gains[(size_t) b0] * (1.0f - f) + gains[(size_t) b1] * f;
+                main.setSample (ch, i, main.getSample (ch, i) * gval);
+                fx.setSample (ch, i, fx.getSample (ch, i) * gval);
+            }
+        }
+    }
+
+    // reference levels of the untouched audio, so added sounds sit at the track's level
+    void measureLevels (const juce::AudioBuffer<float>& main, double sr, MoveContext& ctx)
+    {
+        const int n = main.getNumSamples();
+        double ss = 0.0, ls = 0.0;
+        float pk = 0.0f;
+        juce::IIRFilter lp1, lp2;
+        lp1.setCoefficients (juce::IIRCoefficients::makeLowPass (sr, 120.0));
+        lp2.setCoefficients (juce::IIRCoefficients::makeLowPass (sr, 120.0));
+        for (int i = 0; i < n; ++i)
+        {
+            const float l = main.getSample (0, i), r = main.getSample (1, i);
+            ss += 0.5 * ((double) l * l + (double) r * r);
+            pk = juce::jmax (pk, std::abs (l), std::abs (r));
+            const float lo = lp2.processSingleSampleRaw (lp1.processSingleSampleRaw (0.5f * (l + r)));
+            ls += (double) lo * lo;
+        }
+        ctx.refRms = (float) juce::jmax (1.0e-4, std::sqrt (ss / n));
+        ctx.refPeak = juce::jlimit (0.05f, 1.0f, pk);
+        ctx.lowRms = (float) juce::jmax (1.0e-4, std::sqrt (ls / n));
+    }
+
+    const ClipData* sampleFor (const DropModel& model, const Move& m)
+    {
+        if (m.hasSample())
+            if (auto it = model.samples.find (m.sampleId); it != model.samples.end() && it->second != nullptr)
+                return it->second.get();
+        return nullptr;
+    }
+
+    /** Renders one transition. Returns false if the render was abandoned (the plug-in is closing). */
+    bool renderZone (const DropModel& model, const ZoneSpec& z, const AnalysisPtr& analysis, Segment& seg)
+    {
+        const auto& clip = model.music->audio;
+        const double sr = model.music->sampleRate;
+        const double spb = model.samplesPerBeat (sr);
+        const int clipLen = clip.getNumSamples();
+
+        const auto zs = juce::jlimit<juce::int64> (0, clipLen, (juce::int64) std::llround (z.zoneStart * spb));
+        const auto ze = juce::jlimit<juce::int64> (zs, clipLen, (juce::int64) std::llround (z.zoneEnd * spb));
+        seg.start = zs;
+        seg.zoneEnd = ze;
+
+        // Impact / Sub Boom ring past the drop. If the audio ends there, add a tail
+        // (rounded up to whole bars so exports still land on the grid).
+        int tail = 0;
+        for (auto& m : z.moves)
+            if (m.enabled && playsAfterDrop (m.type))
+            {
+                const double endBeats = m.customRegion ? juce::jmax (0.25, m.regionEnd) : afterDropTailBeats (m, model.beatsPerBar(), model.bpm);
+                tail = juce::jmax (tail, (int) std::llround (endBeats * spb));
+            }
+        juce::int64 total = clipLen;
+        if (ze + tail > clipLen + 8)   // (a few samples of rounding mustn't add a whole extra bar)
+        {
+            const double barSamples = model.beatsPerBar() * spb;
+            total = (juce::int64) std::llround (std::ceil ((ze + tail) / barSamples - 1.0e-6) * barSamples);
+        }
+        seg.tail = tail;
+        seg.total = total;
+
+        const int n = (int) (ze - zs);
+        if (n < 64)
+            return true;   // nothing to process (seg.valid stays false)
+
+        // IN: the moves that work on the new section, after the seam (inside the clip)
+        bool anyIn = false;
+        for (auto& m : z.moves) anyIn |= m.enabled && movePlaysIn (m);
+        const int inLen = anyIn ? (int) juce::jlimit<juce::int64> (0, clipLen - ze, (juce::int64) std::llround (z.inBeats * spb)) : 0;
+        seg.inLength = inLen >= 64 ? inLen : 0;
+
+        const int postLen = tail > 0 ? (int) juce::jmin<juce::int64> (tail, total - ze) : 0;
+        const int fadeTail = ze + 24 < total ? 24 : 0;
+        const int L = n + juce::jmax (postLen, seg.inLength, fadeTail);
+        seg.mix.setSize (2, L);
+        seg.fx.setSize (2, L);
+        seg.mix.clear();
+        seg.fx.clear();
+        const int fromClip = (int) juce::jmin<juce::int64> (L, clipLen - zs);
+        for (int ch = 0; ch < 2; ++ch)
+            seg.mix.copyFrom (ch, 0, clip, juce::jmin (ch, clip.getNumChannels() - 1), (int) zs, fromClip);
+
+        juce::AudioBuffer<float> main (2, n), fx (2, n);
+        fx.clear();
+        for (int ch = 0; ch < 2; ++ch)
+            main.copyFrom (ch, 0, seg.mix, ch, 0, n);
+
+        MoveContext ctx;
+        ctx.sampleRate = sr;
+        ctx.samplesPerBeat = spb;
+        ctx.beatsPerBar = model.beatsPerBar();
+        ctx.zoneStartInClip = zs;
+        ctx.dropInClip = ze;
+        ctx.clip = &clip;
+        ctx.drums = analysis.get();
+        {
+            const auto key = model.effectiveKey (analysis != nullptr ? analysis->key : KeyInfo {});
+            ctx.tonic = key.found ? key.tonic : -1;
+        }
+        measureLevels (main, sr, ctx);
+        const juce::AudioBuffer<float> original (main);
+
+        // a move's Tension link: it fades in along the tension curve ('mirror' for IN moves)
+        auto applyLinked = [&] (const Move& m, const MoveContext& c, juce::AudioBuffer<float>& mn, juce::AudioBuffer<float>& fxb,
+                                bool mirror, auto&& apply)
+        {
+            std::unique_ptr<juce::AudioBuffer<float>> preMain, preFx;
+            if (m.tensionLink)
+            {
+                preMain = std::make_unique<juce::AudioBuffer<float>> (mn);
+                preFx = std::make_unique<juce::AudioBuffer<float>> (fxb);
+            }
+            MoveContext cc = c;
+            cc.userSample = sampleFor (model, m);
+            apply (m, cc, mn, fxb);
+            if (m.tensionLink)
+            {
+                const int len = mn.getNumSamples();
+                for (int i = 0; i < len; ++i)
+                {
+                    const double t = (double) i / len;
+                    const float w = (float) shapeCurve (z.tension, mirror ? 1.0 - t : t, 1.0);
+                    for (int ch = 0; ch < 2; ++ch)
+                    {
+                        const float pm = preMain->getSample (ch, i), pf = preFx->getSample (ch, i);
+                        mn.setSample (ch, i, pm + (mn.getSample (ch, i) - pm) * w);
+                        fxb.setSample (ch, i, pf + (fxb.getSample (ch, i) - pf) * w);
+                    }
+                }
+            }
+        };
+
+        for (auto& m : z.moves)
+        {
+            if (juce::Thread::currentThreadShouldExit())   // closing: stop now, this result is thrown away
+                return false;
+            if (! m.enabled || playsAfterDrop (m.type) || movePlaysIn (m))
+                continue;
+
+            applyLinked (m, ctx, main, fx, false, [&] (const Move& mv, const MoveContext& c, juce::AudioBuffer<float>& mn, juce::AudioBuffer<float>& fb)
+            {
+                if (! mv.customRegion)
+                {
+                    applyMove (mv, c, mn, fb);
+                    return;
+                }
+                // Timeline: run the move on its own slice of the build, then crossfade it in and out
+                const double zoneBeats = n / spb;
+                const int s0 = (int) std::llround (juce::jlimit (0.0, zoneBeats, zoneBeats + mv.regionStart) * spb);
+                const int s1 = (int) std::llround (juce::jlimit (0.0, zoneBeats, zoneBeats + mv.regionEnd) * spb);
+                const int len = s1 - s0;
+                if (len < 64)
+                    return;
+                juce::AudioBuffer<float> sm (2, len), sf (2, len);
                 for (int ch = 0; ch < 2; ++ch)
                 {
-                    main.setSample (ch, i, main.getSample (ch, i) * gval);
-                    fx.setSample (ch, i, fx.getSample (ch, i) * gval);
+                    sm.copyFrom (ch, 0, mn, ch, s0, len);
+                    sf.copyFrom (ch, 0, fb, ch, s0, len);
+                }
+                const juce::AudioBuffer<float> beforeMain (sm), beforeFx (sf);
+                MoveContext sc = c;
+                sc.zoneStartInClip = c.zoneStartInClip + s0;
+                sc.lengthOverride = len / spb;
+                applyMove (mv, sc, sm, sf);
+                const int xf = juce::jmin (len / 4, (int) (0.005 * sr) + 1);
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    for (int i = 0; i < xf; ++i)
+                    {
+                        const float a = (float) i / xf;
+                        if (s0 > 0)
+                        {
+                            sm.setSample (ch, i, beforeMain.getSample (ch, i) * (1.0f - a) + sm.getSample (ch, i) * a);
+                            sf.setSample (ch, i, beforeFx.getSample (ch, i) * (1.0f - a) + sf.getSample (ch, i) * a);
+                        }
+                        if (s1 < n)
+                        {
+                            const int k = len - 1 - i;
+                            sm.setSample (ch, k, beforeMain.getSample (ch, k) * (1.0f - a) + sm.getSample (ch, k) * a);
+                            sf.setSample (ch, k, beforeFx.getSample (ch, k) * (1.0f - a) + sf.getSample (ch, k) * a);
+                        }
+                    }
+                    mn.copyFrom (ch, s0, sm, ch, 0, len);
+                    fb.copyFrom (ch, s0, sf, ch, 0, len);
+                }
+            });
+        }
+
+        // The build starts without a click: fade from the untouched audio into the processed
+        // build over 5 ms (a gate, pitch shift or filter can't switch in mid-waveform)
+        {
+            const int entry = juce::jmin (n / 4, (int) (0.005 * sr) + 1);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                auto* mm = main.getWritePointer (ch);
+                auto* ff = fx.getWritePointer (ch);
+                auto* oo = original.getReadPointer (ch);
+                for (int i = 0; i < entry; ++i)
+                {
+                    const float a = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * (float) i / (float) entry);
+                    mm[i] = oo[i] + (mm[i] - oo[i]) * a;
+                    ff[i] *= a;
                 }
             }
         }
-    }
 
-    // write the zone back: processed music + fx layer (and the music alone, for stems)
-    res->music.makeCopyOf (res->mix);
-    for (int ch = 0; ch < 2; ++ch)
-    {
-        res->music.copyFrom (ch, 0, main, ch, 0, n);
-        auto* out = res->mix.getWritePointer (ch, 0);
-        auto* m = main.getReadPointer (ch);
-        auto* f = fx.getReadPointer (ch);
-        for (int i = 0; i < n; ++i)
-            out[i] = m[i] + f[i];
-        res->fx.copyFrom (ch, 0, fx, ch, 0, n);
-    }
+        loudnessGuard (main, fx, original, spb, ctx.refRms);
 
-    // True-peak limiting: -1 dBTP, or the track's own true peak if it is already mastered
-    // hotter (never above -0.1 dBTP), so the build matches the audio around it.
-    {
-        // -1 dBTP; where the original was already hotter, it's allowed its own level
-        const float ceiling = juce::Decibels::decibelsToGain (-1.0f);
-        // one gain curve, computed on the mix, applied to the stems too, so music + fx == mix
-        const auto gain = truePeakGain (res->mix, 0, n, sr, ceiling, &original, 0);
-        res->limiterReductionDb = applyGain (res->mix, 0, gain);
-        applyGain (res->fx, 0, gain);
-        applyGain (res->music, 0, gain);
-        res->ceilingDb = juce::Decibels::gainToDecibels (ceiling);
-    }
-
-    // micro fades either side of the drop so the hit lands without a click
-    const int dropFade = juce::jmin (n, 64);
-    for (auto* buf : { &res->mix, &res->music, &res->fx })   // all three, so the stems still add up
+        // write the zone back: processed music + fx layer (and the music alone, for stems)
+        seg.music.makeCopyOf (seg.mix);
         for (int ch = 0; ch < 2; ++ch)
         {
-            auto* out = buf->getWritePointer (ch, 0);
-            for (int i = 0; i < dropFade; ++i)
-                out[n - dropFade + i] *= (float) (dropFade - i) / dropFade;
-            if (res->zoneEnd + 24 < total)
-            {
-                auto* post = buf->getWritePointer (ch, n);
-                for (int i = 0; i < 24; ++i)
-                    post[i] *= (float) i / 24.0f;
-            }
+            seg.music.copyFrom (ch, 0, main, ch, 0, n);
+            auto* out = seg.mix.getWritePointer (ch, 0);
+            auto* m = main.getReadPointer (ch);
+            auto* f = fx.getReadPointer (ch);
+            for (int i = 0; i < n; ++i)
+                out[i] = m[i] + f[i];
+            seg.fx.copyFrom (ch, 0, fx, ch, 0, n);
         }
 
-    // after-drop moves (Impact, Sub Boom) land on the downbeat
-    if (tail > 0)
-    {
-        const int postLen = juce::jmin (tail, total - (int) res->zoneEnd);
-        juce::AudioBuffer<float> post (2, postLen);
-        post.clear();
-        for (auto& m : model.moves)
+        // True-peak limiting: -1 dBTP, or the track's own true peak if it is already mastered
+        // hotter (never above -0.1 dBTP), so the build matches the audio around it.
+        const float ceiling = juce::Decibels::decibelsToGain (-1.0f);
         {
-            if (juce::Thread::currentThreadShouldExit())
-                return res;
-            if (! m.enabled || ! playsAfterDrop (m.type)) continue;
-            ctx.userSample = nullptr;
-            if (m.hasSample())
-                if (auto it = model.samples.find (m.sampleId); it != model.samples.end() && it->second != nullptr)
-                    ctx.userSample = it->second.get();
-            if (! m.customRegion)
-            {
-                renderAfterDrop (m, ctx, post);
-                continue;
-            }
-            // timed hit: starts regionStart beats after the drop and rings for the region's length
-            const int off = (int) std::llround (juce::jmax (0.0, m.regionStart) * spb);
-            const int len = juce::jmin (postLen - off, (int) std::llround ((m.regionEnd - juce::jmax (0.0, m.regionStart)) * spb));
-            if (off >= postLen || len < 256) continue;
-            juce::AudioBuffer<float> part (2, len);
-            part.clear();
-            MoveContext sc = ctx;
-            sc.lengthOverride = len / spb;
-            renderAfterDrop (m, sc, part);
+            // one gain curve, computed on the mix, applied to the stems too, so music + fx == mix
+            const auto gain = truePeakGain (seg.mix, 0, n, sr, ceiling, &original, 0);
+            seg.limiterDb = applyGain (seg.mix, 0, gain);
+            applyGain (seg.fx, 0, gain);
+            applyGain (seg.music, 0, gain);
+        }
+
+        // micro fades either side of the drop so the hit lands without a click
+        const int dropFade = juce::jmin (n, 64);
+        for (auto* buf : { &seg.mix, &seg.music, &seg.fx })   // all three, so the stems still add up
             for (int ch = 0; ch < 2; ++ch)
-                post.addFrom (ch, off, part, ch, 0, len);
-        }
-        // -1 dBTP, but the audio that was already after the drop keeps its own level
-        juce::AudioBuffer<float> before (2, postLen);
-        for (int ch = 0; ch < 2; ++ch)
-            before.copyFrom (ch, 0, res->mix, ch, n, postLen);
-        const float ceiling = juce::Decibels::decibelsToGain (-1.0f);
-        for (int ch = 0; ch < 2; ++ch)
+            {
+                auto* out = buf->getWritePointer (ch, 0);
+                for (int i = 0; i < dropFade; ++i)
+                    out[n - dropFade + i] *= (float) (dropFade - i) / dropFade;
+                if (fadeTail > 0)
+                {
+                    auto* post = buf->getWritePointer (ch, n);
+                    for (int i = 0; i < 24; ++i)
+                        post[i] *= (float) i / 24.0f;
+                }
+            }
+
+        // IN: the new section's moves, full at the seam and easing out across the IN part
+        juce::AudioBuffer<float> inBefore;
+        if (seg.inLength > 0)
         {
-            res->mix.addFrom (ch, n, post, ch, 0, postLen);
-            res->fx.addFrom (ch, n, post, ch, 0, postLen);
+            const int il = seg.inLength;
+            juce::AudioBuffer<float> inMain (2, il), inFx (2, il);
+            inFx.clear();
+            for (int ch = 0; ch < 2; ++ch)
+                inMain.copyFrom (ch, 0, seg.music, ch, n, il);
+            inBefore.makeCopyOf (inMain);
+            MoveContext ic = ctx;
+            ic.zoneStartInClip = ze;
+            ic.lengthOverride = il / spb;
+            measureLevels (inMain, sr, ic);
+            for (auto& m : z.moves)
+            {
+                if (juce::Thread::currentThreadShouldExit())
+                    return false;
+                if (m.enabled && movePlaysIn (m))
+                    applyLinked (m, ic, inMain, inFx, true, [il] (const Move& mv, const MoveContext& c, juce::AudioBuffer<float>& mn, juce::AudioBuffer<float>& fb)
+                    {
+                        if (! inMoveNeedsRelease (mv))
+                        {
+                            applyMove (mv, c, mn, fb);
+                            return;
+                        }
+                        // full at the seam, released to the audio as it was across the IN part
+                        const juce::AudioBuffer<float> dryMain (mn), dryFx (fb);
+                        applyMove (mv, c, mn, fb);
+                        for (int i = 0; i < il; ++i)
+                        {
+                            const float w = (float) shapeCurve (mv, (double) i / il, 1.0);   // (mirrored: 1 at the seam)
+                            for (int ch = 0; ch < 2; ++ch)
+                            {
+                                mn.setSample (ch, i, dryMain.getSample (ch, i) + (mn.getSample (ch, i) - dryMain.getSample (ch, i)) * w);
+                                fb.setSample (ch, i, dryFx.getSample (ch, i) + (fb.getSample (ch, i) - dryFx.getSample (ch, i)) * w);
+                            }
+                        }
+                    });
+            }
+            // leave the IN part without a click: 5 ms back into the untouched audio
+            const int exitLen = juce::jmin (il / 4, (int) (0.005 * sr) + 1);
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < exitLen; ++i)
+                {
+                    const int k = il - exitLen + i;
+                    const float a = 0.5f + 0.5f * std::cos (juce::MathConstants<float>::pi * (float) (i + 1) / (float) exitLen);
+                    inMain.setSample (ch, k, inBefore.getSample (ch, k) + (inMain.getSample (ch, k) - inBefore.getSample (ch, k)) * a);
+                    inFx.setSample (ch, k, inFx.getSample (ch, k) * a);
+                }
+            loudnessGuard (inMain, inFx, inBefore, spb, ic.refRms);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                seg.music.copyFrom (ch, n, inMain, ch, 0, il);
+                seg.fx.copyFrom (ch, n, inFx, ch, 0, il);
+                auto* out = seg.mix.getWritePointer (ch, n);
+                for (int i = 0; i < il; ++i)
+                    out[i] = inMain.getSample (ch, i) + inFx.getSample (ch, i);
+            }
         }
-        const auto gain = truePeakGain (res->mix, n, postLen, sr, ceiling, &before, 0);
-        applyGain (res->mix, n, gain);
-        applyGain (res->fx, n, gain);
-        applyGain (res->music, n, gain);
+
+        // after-drop moves (Impact, Sub Boom) land on the downbeat
+        if (postLen > 0 || seg.inLength > 0)
+        {
+            juce::AudioBuffer<float> post (2, juce::jmax (1, postLen));
+            post.clear();
+            for (auto& m : z.moves)
+            {
+                if (juce::Thread::currentThreadShouldExit())
+                    return false;
+                if (postLen <= 0 || ! m.enabled || ! playsAfterDrop (m.type)) continue;
+                MoveContext pc = ctx;
+                pc.userSample = sampleFor (model, m);
+                if (! m.customRegion)
+                {
+                    renderAfterDrop (m, pc, post);
+                    continue;
+                }
+                // timed hit: starts regionStart beats after the drop and rings for the region's length
+                const int off = (int) std::llround (juce::jmax (0.0, m.regionStart) * spb);
+                const int len = juce::jmin (postLen - off, (int) std::llround ((m.regionEnd - juce::jmax (0.0, m.regionStart)) * spb));
+                if (off >= postLen || len < 256) continue;
+                juce::AudioBuffer<float> part (2, len);
+                part.clear();
+                MoveContext sc = pc;
+                sc.lengthOverride = len / spb;
+                renderAfterDrop (m, sc, part);
+                for (int ch = 0; ch < 2; ++ch)
+                    post.addFrom (ch, off, part, ch, 0, len);
+            }
+            // -1 dBTP, but the audio that was already after the drop keeps its own level
+            const int tpLen = juce::jmax (postLen, seg.inLength);
+            juce::AudioBuffer<float> before (2, tpLen);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                before.copyFrom (ch, 0, seg.mix, ch, n, tpLen);
+                if (seg.inLength > 0)
+                    before.copyFrom (ch, 0, inBefore, ch, 0, seg.inLength);   // the untouched new section
+            }
+            if (postLen > 0)
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    seg.mix.addFrom (ch, n, post, ch, 0, postLen);
+                    seg.fx.addFrom (ch, n, post, ch, 0, postLen);
+                }
+            const auto gain = truePeakGain (seg.mix, n, tpLen, sr, ceiling, &before, 0);
+            applyGain (seg.mix, n, gain);
+            applyGain (seg.fx, n, gain);
+            applyGain (seg.music, n, gain);
+        }
+        seg.valid = true;
+        return true;
     }
 
-    // the same build without the Tension-linked moves, for the live Tension knob
-    if (model.anyTensionLinks() && ! juce::Thread::currentThreadShouldExit())
+}
+
+struct ZoneCache::Entry
+{
+    ClipPtr music;
+    AnalysisPtr analysis;
+    double bpm = 0.0;
+    int tsNum = 0, tsDen = 0, keyMode = 0;
+    std::map<juce::String, ClipPtr> samples;
+    double zoneStart = 0.0, zoneEnd = 0.0, inBeats = 0.0;
+    std::vector<Move> moves;
+    Move tension;
+    std::shared_ptr<const Segment> segment;
+    juce::uint32 lastUse = 0;
+};
+
+static bool sameContext (const ZoneCache::Entry& e, const DropModel& model, const AnalysisPtr& analysis)
+{
+    if (e.music != model.music || e.analysis != analysis || e.bpm != model.bpm || e.tsNum != model.tsNum || e.tsDen != model.tsDen
+        || e.keyMode != model.keyMode || e.samples.size() != model.samples.size())
+        return false;
+    for (auto& [id, clip] : model.samples)
+    {
+        auto it = e.samples.find (id);
+        if (it == e.samples.end() || it->second != clip) return false;
+    }
+    return true;
+}
+
+ZoneCache::ZoneCache() = default;
+ZoneCache::~ZoneCache() = default;
+
+ResultPtr renderDrop (const DropModel& model, AnalysisPtr analysis, int version, ZoneCache* cache)
+{
+    auto res = std::make_shared<RenderResult>();
+    res->version = version;
+    res->analysis = analysis;
+    if (model.music == nullptr || model.music->audio.getNumSamples() == 0)
+        return res;
+
+    const auto& clip = model.music->audio;
+    const double sr = model.music->sampleRate;
+    const double spb = model.samplesPerBeat (sr);
+    const int clipLen = clip.getNumSamples();
+
+    res->source = model.music;
+    res->sampleRate = sr;
+    res->samplesPerBeat = spb;
+
+    // every transition in the song, each rendered on its own (cached while you edit another)
+    const auto zones = zonesOf (model);
+    std::vector<std::shared_ptr<const Segment>> segs;
+    for (auto& z : zones)
+    {
+        std::shared_ptr<const Segment> seg;
+        if (cache != nullptr)
+            for (auto& e : cache->entries)
+                if (e->zoneStart == z.zoneStart && e->zoneEnd == z.zoneEnd && e->inBeats == z.inBeats && e->moves == z.moves
+                    && e->tension == z.tension && sameContext (*e, model, analysis))
+                {
+                    seg = e->segment;
+                    e->lastUse = ++cache->clock;
+                    break;
+                }
+        if (seg == nullptr)
+        {
+            auto s = std::make_shared<Segment>();
+            if (! renderZone (model, z, analysis, *s))
+                return res;   // abandoned (closing)
+            seg = s;
+            if (cache != nullptr)
+            {
+                auto e = std::make_unique<ZoneCache::Entry>();
+                e->music = model.music; e->analysis = analysis; e->bpm = model.bpm;
+                e->tsNum = model.tsNum; e->tsDen = model.tsDen; e->keyMode = model.keyMode; e->samples = model.samples;
+                e->zoneStart = z.zoneStart; e->zoneEnd = z.zoneEnd; e->inBeats = z.inBeats; e->moves = z.moves; e->tension = z.tension;
+                e->segment = seg;
+                e->lastUse = ++cache->clock;
+                cache->entries.push_back (std::move (e));
+                if (cache->entries.size() > 24)
+                {
+                    auto oldest = std::min_element (cache->entries.begin(), cache->entries.end(),
+                                                    [] (const auto& a, const auto& b) { return a->lastUse < b->lastUse; });
+                    cache->entries.erase (oldest);
+                }
+            }
+        }
+        segs.push_back (seg);
+    }
+
+    const auto& act = *segs.front();
+    res->zoneStart = act.start;
+    res->zoneEnd = act.zoneEnd;
+    res->postLength = act.tail;
+    res->limiterReductionDb = act.limiterDb;
+    juce::int64 total = clipLen;
+    for (auto& s : segs) total = juce::jmax (total, s->total);
+    res->length = total;
+    for (size_t i = 0; i < zones.size(); ++i)
+        res->zones.push_back ({ zones[i].id, zones[i].kind, segs[i]->start, segs[i]->zoneEnd, segs[i]->zoneEnd + segs[i]->inLength, zones[i].active });
+
+    // only [regionStart, total) is stored; before that the output is the untouched clip
+    juce::int64 R = act.start;
+    for (auto& s : segs) if (s->valid) R = juce::jmin (R, s->start);
+    res->regionStart = R;
+    const int regionLen = (int) (total - R);
+    res->mix.setSize (2, regionLen);
+    res->fx.setSize (2, regionLen);
+    res->mix.clear();
+    res->fx.clear();
+    for (int ch = 0; ch < 2; ++ch)
+        res->mix.copyFrom (ch, 0, clip, juce::jmin (ch, clip.getNumChannels() - 1), (int) R, clipLen - (int) R);
+    res->music.makeCopyOf (res->mix);
+
+    // lay each transition over the song, earliest first; where one rings into the next, the
+    // fx layers add up
+    std::vector<const Segment*> order;
+    for (auto& s : segs) if (s->valid) order.push_back (s.get());
+    std::stable_sort (order.begin(), order.end(), [] (const Segment* a, const Segment* b) { return a->start < b->start; });
+    juce::int64 prevEnd = 0;
+    for (auto* s : order)
+    {
+        const int off = (int) (s->start - R);
+        const int len = juce::jmin (s->mix.getNumSamples(), regionLen - off);
+        const int overlap = (int) juce::jlimit<juce::int64> (0, len, prevEnd - s->start);
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            if (overlap > 0)
+            {
+                res->fx.addFrom (ch, off, s->fx, ch, 0, overlap);
+                res->music.copyFrom (ch, off, s->music, ch, 0, overlap);
+                for (int i = 0; i < overlap; ++i)
+                    res->mix.setSample (ch, off + i, res->music.getSample (ch, off + i) + res->fx.getSample (ch, off + i));
+            }
+            res->mix.copyFrom (ch, off + overlap, s->mix, ch, overlap, len - overlap);
+            res->music.copyFrom (ch, off + overlap, s->music, ch, overlap, len - overlap);
+            res->fx.copyFrom (ch, off + overlap, s->fx, ch, overlap, len - overlap);
+        }
+        prevEnd = juce::jmax (prevEnd, s->start + len);
+    }
+
+    // the same song without the Tension-linked moves, for the live Tension knob
+    bool linked = model.anyTensionLinks();
+    for (auto& t : model.others)
+        for (auto& m : t.moves) linked |= m.enabled && m.tensionLink;
+    if (linked && ! juce::Thread::currentThreadShouldExit())
     {
         DropModel b = model;
-        b.moves.erase (std::remove_if (b.moves.begin(), b.moves.end(), [] (const Move& m) { return m.tensionLink; }), b.moves.end());
-        res->base = renderDrop (b, analysis, version);
+        auto strip = [] (std::vector<Move>& mv) { mv.erase (std::remove_if (mv.begin(), mv.end(), [] (const Move& m) { return m.tensionLink; }), mv.end()); };
+        strip (b.moves);
+        for (auto& t : b.others) strip (t.moves);
+        res->base = renderDrop (b, analysis, version, cache);
     }
     return res;
 }
@@ -440,7 +704,7 @@ void RenderThread::run()
                 continue;
         }
 
-        auto rendered = renderDrop (*job, analysis, ++version);
+        auto rendered = renderDrop (*job, analysis, ++version, &zoneCache);
         std::const_pointer_cast<RenderResult> (rendered)->requestId = jobId;
         auto result = std::move (rendered);
         if (onResult && ! threadShouldExit())

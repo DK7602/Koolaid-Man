@@ -71,11 +71,33 @@ struct RenderResult
     int postLength = 0;                 // samples rendered after the drop (Impact / Sub Boom)
     int version = 0;
     int requestId = 0;                  // which request this render answers
+
+    /** Every transition in the song (the one being edited is 'active'), in samples. */
+    struct Zone
+    {
+        int id = 0;
+        TransitionKind kind = TransitionKind::Up;
+        juce::int64 start = 0, seam = 0, inEnd = 0;   // OUT = [start, seam), IN = [seam, inEnd)
+        bool active = false;
+    };
+    std::vector<Zone> zones;
 };
 using ResultPtr = std::shared_ptr<const RenderResult>;
 
-/** Renders a DropModel into a RenderResult. Pure function (thread-safe). */
-ResultPtr renderDrop (const DropModel& model, AnalysisPtr analysis, int version);
+/** Each transition's last render, so editing one transition doesn't re-render the others.
+    Used by one thread at a time. */
+struct ZoneCache
+{
+    ZoneCache();
+    ~ZoneCache();
+    struct Entry;
+    std::vector<std::unique_ptr<Entry>> entries;
+    juce::uint32 clock = 0;
+};
+
+/** Renders a DropModel (every transition in it) into a RenderResult. Thread-safe as long as
+    'cache' (optional) isn't shared between threads. */
+ResultPtr renderDrop (const DropModel& model, AnalysisPtr analysis, int version, ZoneCache* cache = nullptr);
 
 /** Runs analysis + rendering on a background thread. The newest request wins. */
 class RenderThread : private juce::Thread
@@ -116,6 +138,7 @@ private:
     } cachedKey;
     AnalysisPtr cachedAnalysis;
     ClipPtr keepClip, keepDrums;   // keep the keyed clips alive so pointers stay unique
+    ZoneCache zoneCache;           // render thread only
 };
 
 } // namespace km

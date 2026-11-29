@@ -53,6 +53,14 @@ inline bool moveTakesSample (MoveType t)
     return t == MoveType::Riser || t == MoveType::RevCrash || t == MoveType::Impact || t == MoveType::Boom;
 }
 
+/** Moves that can also play on a transition's IN side (after the seam), mirrored. */
+inline bool moveCanPlayIn (MoveType t)
+{
+    return t == MoveType::Filter || t == MoveType::Pump || t == MoveType::Bitcrush || t == MoveType::Phaser
+        || t == MoveType::Width || t == MoveType::Atmos;
+}
+inline bool movePlaysIn (const struct Move&);
+
 /** Moves that can follow a 16-step pattern. */
 inline bool moveHasPattern (MoveType t) { return t == MoveType::Chops || t == MoveType::Stutter; }
 constexpr int patternSteps = 16;
@@ -119,6 +127,10 @@ struct Move
     bool inSeconds = false;
     float seconds = 2.0f;
 
+    // Transitions: play on the IN side (after the seam, on the new section) instead of the OUT
+    // side. The move's ramp is mirrored: full strength at the seam, fading out across IN.
+    bool onIn = false;
+
     // How the move ramps over its time (see curveNames()); 0 = the move's own shape.
     int curve = 0;
     std::array<float, 16> curvePoints { 0.0f, 0.0667f, 0.1333f, 0.2f, 0.2667f, 0.3333f, 0.4f, 0.4667f,
@@ -130,6 +142,11 @@ struct Move
 
     bool operator== (const Move& o) const;
 };
+
+inline bool movePlaysIn (const Move& m) { return m.onIn && moveCanPlayIn (m.type) && ! (m.type == MoveType::Atmos && m.mode == 6); }   // (a reverse swell only builds into something)
+/** IN moves are released back to the untouched audio across the IN part (full at the seam).
+    Filter sweeps already end fully open, so they don't need it. */
+inline bool inMoveNeedsRelease (const Move& m) { return ! (m.type == MoveType::Filter && m.mode <= 1); }
 
 const char* typeName (MoveType);              // "Reverse"
 const char* cardTitle (MoveType);             // "REVERSE"
@@ -197,6 +214,38 @@ enum class ExportFormat : int { Wav16 = 0, Wav24, Wav32f, Aiff24 };
 juce::StringArray playbackModeNames();
 juce::StringArray exportFormatNames();
 
+//==============================================================================
+/** TRANSITIONS: what a transition does to the song's energy. */
+enum class TransitionKind : int { Up = 0, Down, Switch };
+constexpr int numTransitionKinds = 3;
+juce::StringArray transitionKindNames();     // "UP (BUILD INTO)", ...
+juce::String transitionKindShort (TransitionKind);   // "UP"
+
+/** One transition in the song: the OUT part [zoneStart, zoneEnd) at the end of the old
+    section, the SEAM at zoneEnd (the bar line where the new section starts), and the IN part
+    [zoneEnd, zoneEnd + inBeats) at the start of the new one. A drop is an Up transition. */
+struct Transition
+{
+    int id = 1;
+    TransitionKind kind = TransitionKind::Up;
+    double zoneStart = 16.0, zoneEnd = 32.0;   // quarter-note beats from clip start
+    double inBeats = 0.0;
+    std::vector<Move> moves;
+    Move tension = [] { Move t; t.curve = curveS; return t; }();
+    juce::String presetName = "Big Drop Energy";
+    bool presetDirty = true;
+
+    double endBeats() const { return zoneEnd + inBeats; }
+    juce::ValueTree toTree() const;
+    static Transition fromTree (const juce::ValueTree&);
+    bool operator== (const Transition&) const;   // the sound only (not the preset name)
+};
+
+/** Keeps a transition inside the clip (clipBeats long) and clear of the song's other
+    transitions: its OUT part starts after the previous one's IN part ends, and its IN part
+    ends before the next one's OUT part starts. */
+void fitTransition (double& zoneStart, double& zoneEnd, double& inBeats, const std::vector<Transition>& others, double clipBeats);
+
 /** Everything the renderer needs. Copied by value onto the render thread
     (audio is shared through shared_ptr). */
 struct DropModel
@@ -215,6 +264,13 @@ struct DropModel
 
     std::vector<Move> moves;
     std::array<Move, numMoveTypes> templates;   // card values when no instance exists
+
+    // TRANSITIONS: the fields above (zoneStart / zoneEnd / moves / tension) and these describe
+    // the transition being edited; the song's other transitions wait in 'others'.
+    TransitionKind kind = TransitionKind::Up;
+    double inBeats = 0.0;            // IN part: beats after the seam (the drop)
+    int transitionId = 1;
+    std::vector<Transition> others;
 
     float sens808 = 0.55f, sensHats = 0.55f, sensSnare = 0.55f;
     int keyMode = -1;            // -1 auto (detected), -2 off (don't tune), 0..23 = tonic + 12 * minor

@@ -956,6 +956,124 @@ public:
             tmp.deleteFile();
         }
 
+        // ---- TRANSITIONS: several per song, each rendered, saved and undoable
+        {
+            KoolaidProcessor q;
+            q.setRateAndBufferSizeDetails (sr, 512);
+            q.prepareToPlay (sr, 512);
+            juce::String e2;
+            q.loadAudioFile (wav, 0, e2);
+            q.getModel().bpm = bpm;
+            q.modelChanged (false);
+            waitForRender (q);
+            const int first = q.getActiveTransitionId();
+            check (q.getTransitions().size() == 1, "a song starts with one transition (the drop)");
+            check (q.addTransition (20.0, km::TransitionKind::Down) == 0, "can't add a transition inside another one");
+            const int down = q.addTransition (12.0, km::TransitionKind::Down);
+            check (down > 0 && q.getActiveTransitionId() == down, "added a Down transition at bar 4 and selected it");
+            auto all = q.getTransitions();
+            check (all.size() == 2 && all[0].id == down && all[1].id == first, "transitions listed in time order");
+            check (std::abs (q.getModel().zoneStart - 4.0) < 1.0e-9 && std::abs (q.getModel().inBeats - 4.0) < 1.0e-9,
+                   "new transition fitted into the gap (OUT 2.1-4.1, IN up to the drop's build: "
+                   + juce::String (q.getModel().zoneStart) + " / " + juce::String (q.getModel().inBeats) + ")");
+            waitForRender (q);
+            auto r1 = q.getResult();
+            check (r1 != nullptr && r1->zones.size() == 2, "the render covers both transitions");
+
+            auto sameAudio = [] (const km::RenderResult& a, const km::RenderResult& b)
+            {
+                if (a.length != b.length) return false;
+                for (juce::int64 i = 0; i < a.length; ++i)
+                    for (int ch = 0; ch < 2; ++ch)
+                        if (a.mixAt (ch, i) != b.mixAt (ch, i)) return false;
+                return true;
+            };
+            bool changedBoth = false, untouchedBetween = true;
+            if (r1 != nullptr && r1->source != nullptr)
+            {
+                const auto& src = r1->source->audio;
+                auto diff = [&] (juce::int64 a, juce::int64 b)
+                {
+                    double d = 0.0;
+                    for (auto i = a; i < b; ++i) d = std::max (d, (double) std::abs (r1->mixAt (0, i) - src.getSample (0, (int) i)));
+                    return d;
+                };
+                changedBoth = diff ((juce::int64) (4.0 * spb), (juce::int64) (12.0 * spb)) > 0.01
+                           && diff ((juce::int64) (16.0 * spb), (juce::int64) (32.0 * spb)) > 0.01;
+                untouchedBetween = diff ((juce::int64) (17.0 * spb) - 2000, (juce::int64) (16.0 * spb) - 10) < 1.0e-9   // (empty range)
+                                && diff (0, (juce::int64) (4.0 * spb) - 10) < 1.0e-9;
+            }
+            check (changedBoth, "both transitions change their own bars");
+            check (untouchedBetween, "the song before the first transition is untouched");
+
+            // which transition is being edited doesn't change the song
+            q.selectTransition (first);
+            check (q.getActiveTransitionId() == first, "selected the drop again");
+            waitForRender (q);
+            auto r2 = q.getResult();
+            check (r2 != nullptr && r1 != nullptr && sameAudio (*r1, *r2), "the song sounds the same whichever transition is selected");
+            // the cached render matches a fresh one (export path, no cache)
+            {
+                auto fresh = km::renderDrop (q.getModel(), r2->analysis, 0);
+                check (sameAudio (*fresh, *r2), "cached transitions render exactly like a fresh render");
+            }
+
+            // undo / redo of adding
+            const int third = q.addTransition (2.0, km::TransitionKind::Switch);
+            check (third > 0 && std::abs (q.getModel().zoneStart) < 1.0e-9 && std::abs (q.getModel().inBeats - 2.0) < 1.0e-9,
+                   "a Switch squeezed into bars 1-2 (OUT from the start, IN up to the next one)");
+            q.undo();
+            check (q.getTransitions().size() == 2, "undo removes the added transition");
+            q.redo();
+            check (q.getTransitions().size() == 3, "redo brings it back");
+            q.removeTransition (third);
+            check (q.getTransitions().size() == 2, "removed it again");
+
+            // edits stay out of the neighbour
+            q.selectTransition (first);
+            q.getModel().zoneStart = 6.0;   // into the Down transition (which ends at 16)
+            q.modelChanged (true);
+            check (q.getModel().zoneStart >= 16.0 - 1.0e-9, "a transition can't be dragged into its neighbour ("
+                   + juce::String (q.getModel().zoneStart) + ")");
+
+            // A/B only flips the edited transition
+            q.switchAB (1);
+            q.getModel().moves.clear();
+            q.modelChanged (true);
+            q.switchAB (0);
+            check (q.getTransitions().size() == 2 && ! q.getModel().moves.empty(), "A/B leaves the other transitions alone");
+
+            // project save / load
+            juce::MemoryBlock mb;
+            q.getStateInformation (mb);
+            KoolaidProcessor q2;
+            q2.setRateAndBufferSizeDetails (sr, 512);
+            q2.prepareToPlay (sr, 512);
+            q2.setStateInformation (mb.getData(), (int) mb.getSize());
+            waitForRender (q);
+            waitForRender (q2);
+            const auto t1 = q.getTransitions(), t2 = q2.getTransitions();
+            bool same = t1.size() == t2.size() && q.getActiveTransitionId() == q2.getActiveTransitionId();
+            for (size_t i = 0; same && i < t1.size(); ++i) same = t1[i] == t2[i];
+            check (same, "every transition is saved with the project and comes back");
+            {
+                // the audio comes back from 24-bit FLAC, so render the saved song from the reloaded
+                // audio: everything else must match exactly
+                const auto rb = q2.getResult();
+                auto m = q.getModel();
+                m.music = q2.getModel().music;
+                m.drums = q2.getModel().drums;
+                const bool ok = rb != nullptr && sameAudio (*km::renderDrop (m, rb->analysis, 0), *rb);
+                check (ok, "the reloaded project renders exactly the saved song");
+            }
+
+            // removing the edited transition selects the other one
+            q.removeTransition (q.getActiveTransitionId());
+            check (q.getTransitions().size() == 1 && q.getActiveTransitionId() == down, "removed the drop; the Down transition is now edited");
+            q.removeTransition (q.getActiveTransitionId());
+            check (q.getTransitions().size() == 1, "the last transition can't be removed");
+        }
+
         // ---- editor lifecycle on the real processor
         {
             for (int i = 0; i < 3; ++i)
