@@ -68,6 +68,18 @@ static juce::AudioBuffer<float> makeBeat (double sr, double bpm, int bars, bool 
 
 static juce::AudioBuffer<float> full (const RenderResult& r) { return r.copyOf (RenderResult::Layer::mix, 0, r.length); }
 
+static double rmsDiff (const juce::AudioBuffer<float>& y, const juce::AudioBuffer<float>& x, juce::int64 a, juce::int64 b)
+{
+    double acc = 0.0;
+    for (int ch = 0; ch < 2; ++ch)
+        for (auto i = a; i < b; ++i)
+        {
+            const double d = y.getSample (ch, (int) i) - x.getSample (juce::jmin (ch, x.getNumChannels() - 1), (int) i);
+            acc += d * d;
+        }
+    return std::sqrt (acc / juce::jmax<double> (1.0, 2.0 * (double) (b - a)));
+}
+
 static double rmsDb (const juce::AudioBuffer<float>& b, int start, int len)
 {
     double s = 0;
@@ -1520,6 +1532,44 @@ int main (int argc, char** argv)
             expect (onGrid >= 7, "Drum Fill plays on the 1/16 grid through the last two beats (" + juce::String (onGrid) + "/8 steps)");
         }
         if (moveFails > 0) { std::cout << "FAIL: transition moves\n"; failures += moveFails; }
+    }
+
+    // ---- TRANSITION TEMPLATES: every one renders cleanly; VARIATION keeps the moves
+    {
+        int tFails = 0;
+        const double spbT = sr * 60.0 / bpm;
+        for (auto& t : transitionTemplates())
+        {
+            DropModel m = model;
+            m.zoneEnd = 20.0;   // seam at bar 6, with audio either side
+            m.zoneStart = juce::jmax (0.0, m.zoneEnd - t.outBars * 4.0);
+            m.inBeats = t.inBars * 4.0;
+            m.kind = t.kind;
+            m.moves = t.moves;
+            bool needsIn = false;
+            for (auto& mv : t.moves) needsIn |= usesInPart (mv);
+            auto r = renderDrop (m, analysis, 1);
+            const auto y = full (*r);
+            const bool clean = checkBuffer (y, "template " + t.name);
+            const double outDiff = rmsDiff (y, clip->audio, (juce::int64) (m.zoneStart * spbT), (juce::int64) (m.zoneEnd * spbT) - 100);
+            const bool ok = clean && outDiff > 0.003 && (! needsIn || t.inBars > 0) && t.description.isNotEmpty();
+            if (! ok) { std::cout << "  template " << t.name << ": clean " << (int) clean << " change " << outDiff << " needsIn " << (int) needsIn << "\n"; ++tFails; }
+        }
+        // variation: same types, locked moves untouched, something changed
+        juce::Random rng (5);
+        auto base = transitionTemplates().front().moves;
+        base[0].locked = true;
+        const auto varied = varyMoves (base, rng);
+        bool sameTypes = varied.size() == base.size(), changed = false;
+        for (size_t i = 0; sameTypes && i < base.size(); ++i)
+        {
+            sameTypes = varied[i].type == base[i].type;
+            changed |= ! (varied[i] == base[i]);
+        }
+        const bool lockedKept = varied[0] == base[0];
+        std::cout << transitionTemplates().size() << " transition templates rendered: " << tFails << " problems; variation keeps types "
+                  << (sameTypes ? "yes" : "NO") << ", keeps locked " << (lockedKept ? "yes" : "NO") << "\n";
+        if (tFails > 0 || ! sameTypes || ! changed || ! lockedKept) { std::cout << "FAIL: transition templates\n"; failures += juce::jmax (1, tFails); }
     }
 
     // ---- SECTION MAP: a synthetic song with known parts

@@ -96,6 +96,12 @@ public:
         so a DAW in write mode records the performance). */
     void setLivePad (int pad, bool down);
     bool isLivePadHeld (int pad) const;
+
+    /** LAUNCH: plays the edited transition (OUT, seam, IN) from the next bar line, live, then
+        hands back to the track. Also MIDI note G#1, or the "Launch Transition" parameter. */
+    void launchTransition() { launchRequest.store (true); }
+    int getLaunchState() const { return launchShown.load(); }   // 0 idle, 1 waiting for the bar, 2 playing
+    static constexpr int launchNote = 44;   // G#1
     float getLiveActivity (int pad) const { return live.getActivity (pad); }
 
     bool loadAudioFile (const juce::File& file, int slot, juce::String& error);
@@ -166,6 +172,10 @@ public:
     /** The edited transition's kind; 'withStack' also loads that kind's starting moves. */
     void setTransitionKind (km::TransitionKind, bool withStack);
     km::Transition activeTransition() const;
+    /** Loads a ready-made transition into the edited one (keeps where its seam is). */
+    void applyTransitionTemplate (const km::TransitionTemplate&);
+    /** VARIATION: the same moves with fresh settings (locked moves stay as they are). */
+    void varyTransition();
 
     /** SECTION MAP: the song's parts (found from the audio, or as you corrected them). */
     std::vector<km::Section> getSections() const;
@@ -255,6 +265,12 @@ private:
     juce::AudioParameterBool* syncParam = nullptr;
     juce::AudioParameterFloat* buildParam = nullptr;
     juce::AudioParameterFloat* tensionParam = nullptr;
+    juce::AudioParameterBool* launchParam = nullptr;
+    std::atomic<bool> launchRequest { false };
+    std::atomic<int> launchShown { 0 };
+    int launchState = 0;                       // audio thread
+    juce::int64 launchPos = 0, launchEnd = 0, launchStartPos = 0;
+    bool lastLaunchParam = false;
     float lastBuild = 1.0f, lastGain = 1.0f, lastTension = 1.0f;
     // LIVE PADS
     void processMain (juce::AudioBuffer<float>&);

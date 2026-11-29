@@ -488,8 +488,11 @@ KoolaidEditor::KoolaidEditor (KoolaidProcessor& p) : AudioProcessorEditor (p), p
     {
         juce::PopupMenu menu;
         menu.addSectionHeader ("EXPORT");
-        for (int i = 0; i < 5; ++i)
+        for (int i = 0; i < km::numExportRanges; ++i)
+        {
+            if (i == (int) km::ExportRange::Transition) menu.addSectionHeader ("TRANSITIONS");
             menu.addItem (i + 1, proc.exportRangeLabel ((km::ExportRange) i), true, (int) proc.getSettings().exportRange == i);
+        }
         menu.showMenuAsync (menuOptionsFor (&exportRangeBox), [this] (int r)
         {
             if (r > 0) { proc.getSettings().exportRange = (km::ExportRange) (r - 1); refreshAll(); }
@@ -898,8 +901,8 @@ void KoolaidEditor::showTensionMenu()
     menu.addItem (2, "Unlink All Moves", linked > 0);
     menu.addSeparator();
     const auto& names = km::curveNames();
-    for (int i = 1; i < names.size() - 1; ++i)   // no "Auto" for the macro itself
-        shapes.addItem (200 + i, names[i], true, m.tension.curve == i);
+    for (int i : km::curveMenuOrder())   // (no "Auto" for the macro itself)
+        if (i != km::curveAuto && i != km::curveCustom) shapes.addItem (200 + i, names[i], true, m.tension.curve == i);
     shapes.addSeparator();
     shapes.addItem (200 + km::curveCustom, "Custom - Draw It...", true, m.tension.curve == km::curveCustom);
     menu.addSubMenu ("Tension Curve (how linked moves come in)", shapes);

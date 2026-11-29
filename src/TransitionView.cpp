@@ -57,14 +57,16 @@ void TransitionView::layoutControls()
     const float y = controlsTop;
     float x = 28.0f;
     auto take = [&] (float w) { juce::Rectangle<float> r (x, y, w, controlsH); x += w + 8.0f; return r; };
-    controls[addBtn] = take (172.0f);
+    controls[addBtn] = take (160.0f);
     controls[prevBtn] = take (34.0f);
-    controls[infoBox] = take (300.0f);
+    controls[infoBox] = take (262.0f);
     controls[nextBtn] = take (34.0f);
-    controls[kindBox] = take (196.0f);
-    controls[inBox] = take (150.0f);
-    controls[sectionsBtn] = take (196.0f);
-    controls[deleteBtn] = take (120.0f);
+    controls[kindBox] = take (156.0f);
+    controls[inBox] = take (128.0f);
+    controls[templatesBtn] = take (150.0f);
+    controls[variationBtn] = take (124.0f);
+    controls[sectionsBtn] = take (140.0f);
+    controls[deleteBtn] = take (96.0f);
 }
 
 juce::Rectangle<float> TransitionView::displayArea() const { return { 2.0f, 5.0f, (float) getWidth() - 4.0f, (float) getHeight() - 7.0f }; }
@@ -355,7 +357,9 @@ void TransitionView::paint (juce::Graphics& g)
     pill (nextBtn, ">", n > 1, false);
     pill (kindBox, "KIND: " + km::transitionKindShort (m.kind) + "  v", true, false);
     pill (inBox, "IN: " + (m.inBeats < 0.01 ? juce::String ("NONE") : km::formatLength (m.inBeats, bpb)) + "  v", true, false);
-    pill (sectionsBtn, juce::String (proc.areSectionsEdited() ? "SECTIONS (EDITED)" : "SECTIONS") + "  v", true, false);
+    pill (templatesBtn, "TEMPLATES  v", true, false);
+    pill (variationBtn, "VARIATION", ! m.moves.empty(), false);
+    pill (sectionsBtn, juce::String (proc.areSectionsEdited() ? "SECTIONS*" : "SECTIONS") + "  v", true, false);
     pill (deleteBtn, "DELETE", n > 1, false);
 }
 
@@ -423,6 +427,8 @@ void TransitionView::mouseMove (const juce::MouseEvent& e)
                                                      "Edit the previous transition", "The transition you're editing", "Edit the next transition",
                                                      "Up (build into), Down (break out) or Switch (same energy)",
                                                      "How far into the new section the IN moves reach",
+                                                     "Ready-made transitions by genre (trap, drill, EDM, house, pop, R&B)",
+                                                     "The same moves with fresh settings - keep pressing until it's right (locked moves stay)",
                                                      "The song's parts: find them again, or put a transition on every line",
                                                      "Delete this transition" };
             tip = tips[h.index];
@@ -546,6 +552,14 @@ void TransitionView::clickControl (Control c)
         case kindBox:     showKindMenu(); break;
         case inBox:       showInMenu(); break;
         case sectionsBtn: showSectionsMenu(); break;
+        case templatesBtn: showTemplatesMenu(); break;
+        case variationBtn:
+            if (! proc.getModel().moves.empty())
+            {
+                proc.varyTransition();
+                songChanged();
+            }
+            break;
         case deleteBtn:
             if (transitions.size() > 1)
             {
@@ -765,5 +779,38 @@ void TransitionView::showAddMenu()
             }
             songChanged();
         }
+    });
+}
+
+void TransitionView::showTemplatesMenu()
+{
+    const auto& m = proc.getModel();
+    const auto& all = km::transitionTemplates();
+    auto label = [] (const km::TransitionTemplate& t)
+    {
+        return t.name + "   (" + km::transitionKindShort (t.kind) + ", " + juce::String ((int) t.outBars) + (t.outBars == 1.0 ? " bar" : " bars")
+             + (t.inBars > 0 ? " + " + juce::String ((int) t.inBars) + " in)" : juce::String (")"));
+    };
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("TEMPLATES FOR " + km::transitionKindShort (m.kind));
+    for (int i = 0; i < (int) all.size(); ++i)
+        if (all[(size_t) i].kind == m.kind)
+            menu.addItem (1 + i, all[(size_t) i].genre + ":  " + label (all[(size_t) i]));
+    menu.addSeparator();
+    menu.addSectionHeader ("ALL, BY GENRE");
+    for (auto& genre : km::transitionGenres())
+    {
+        juce::PopupMenu sub;
+        for (int i = 0; i < (int) all.size(); ++i)
+            if (all[(size_t) i].genre == genre)
+                sub.addItem (1 + i, label (all[(size_t) i]));
+        menu.addSubMenu (genre, sub);
+    }
+    menu.showMenuAsync (menuOptionsFor (this), [this] (int r)
+    {
+        const auto& list = km::transitionTemplates();
+        if (r < 1 || r > (int) list.size()) return;
+        proc.applyTransitionTemplate (list[(size_t) r - 1]);
+        songChanged();
     });
 }

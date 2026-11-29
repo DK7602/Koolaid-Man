@@ -68,6 +68,8 @@ KoolaidProcessor::KoolaidProcessor()
                                                                 juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 100.0f,
                                                                 juce::AudioParameterFloatAttributes().withLabel ("%")));
 
+    addParameter (launchParam = new juce::AudioParameterBool (juce::ParameterID { "launchtransition", 1 }, "Launch Transition", false));
+
     // LIVE PADS: one automatable switch per pad ("Live Stutter", ...)
     static const char* liveNames[LiveEngine::numPads] = { "Stutter", "Roll", "Filter", "Riser", "Tape Stop", "Echo Out", "Wash", "Cut" };
     for (int pad = 0; pad < LiveEngine::numPads; ++pad)
@@ -147,6 +149,15 @@ void KoolaidProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 void KoolaidProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
+    // LAUNCH: MIDI G#1 or the parameter switching on
+    for (const auto meta : midi)
+        if (meta.getMessage().isNoteOn() && meta.getMessage().getNoteNumber() == launchNote)
+            launchRequest.store (true);
+    if (const bool lp = launchParam->get(); lp != lastLaunchParam)
+    {
+        if (lp) launchRequest.store (true);
+        lastLaunchParam = lp;
+    }
     processMain (buffer);
     processLive (buffer, midi);
     midi.clear();   // the notes only drive the pads
@@ -360,7 +371,12 @@ void KoolaidProcessor::processMain (juce::AudioBuffer<float>& buffer)
     syncActive.store (syncNow);
 
     if (! haveAudio)
+    {
+        launchRequest.store (false);   // nothing to launch
+        launchState = 0;
+        launchShown.store (0);
         return;
+    }
 
     const bool original = playOriginal.load();
     const auto& orig = r->source->audio;
@@ -381,6 +397,54 @@ void KoolaidProcessor::processMain (juce::AudioBuffer<float>& buffer)
         const float o = p < origLen ? orig.getSample (juce::jmin (ch, orig.getNumChannels() - 1), (int) p) : 0.0f;
         return o + (r->tensionAt (km::RenderResult::Layer::mix, ch, p, tn) - o) * a;
     };
+
+    // ---- LAUNCH: the edited transition, from the next bar line (live), instead of the previews
+    if (launchRequest.exchange (false) && launchState == 0)
+    {
+        for (auto& z : r->zones)
+            if (z.active)
+            {
+                launchPos = z.start;
+                launchEnd = juce::jmin (len, juce::jmax (z.inEnd, z.seam + (juce::int64) r->postLength));
+            }
+        if (launchEnd > launchPos + 64) launchState = 1;
+    }
+    if (launchState != 0)
+    {
+        int startAt = 0;
+        if (launchState == 1)
+        {
+            startAt = numSamples;
+            if (hostIsPlaying && hasPpq && bpm > 0)
+            {
+                const double bpbL = num * 4.0 / juce::jmax (1, den);
+                const double nextBar = std::ceil (ppq / bpbL - 1.0e-9) * bpbL;
+                const double toBar = (nextBar - ppq) * 60.0 / bpm * sr;
+                if (toBar < numSamples) startAt = juce::jmax (0, (int) std::floor (toBar));
+            }
+            else
+                startAt = 0;   // the DAW is stopped: right away
+            if (startAt < numSamples) { launchState = 2; launchStartPos = launchPos; }
+        }
+        if (launchState == 2)
+        {
+            const double xf = juce::jmax (16.0, 0.005 * sr);   // 5 ms in and out
+            for (int i = startAt; i < numSamples; ++i)
+            {
+                const juce::int64 p = launchPos++;
+                const float w = (float) juce::jlimit (0.0, 1.0, juce::jmin ((double) (p - launchStartPos + 1), (double) (launchEnd - p)) / xf);
+                for (int ch = 0; ch < numOut; ++ch)
+                {
+                    float* out = buffer.getWritePointer (ch);
+                    out[i] = out[i] * (1.0f - w) + sampleAt (ch, p, i) * gainAt (i) * w;
+                }
+                if (launchPos >= launchEnd) { launchState = 0; break; }
+            }
+            launchShown.store (launchState == 0 ? 0 : 2);
+            return;
+        }
+        launchShown.store (launchState);
+    }
 
     if (syncNow)
     {
@@ -870,13 +934,24 @@ juce::String KoolaidProcessor::exportRangeLabel (ExportRange r) const
         case ExportRange::ZoneToEnd: return "ZONE + DROP (" + formatLength (clip - model.zoneStart, bpb) + ")";
         case ExportRange::FxLayer:   return "FX LAYER (" + formatLength (clip, bpb) + ")";
         case ExportRange::Stems:     return "STEMS: MUSIC + FX (" + formatLength (clip, bpb) + ")";
+        case ExportRange::Transition:
+        case ExportRange::TransitionStems:
+        {
+            double end = model.zoneEnd + model.inBeats;
+            if (currentResult != nullptr && currentResult->source == model.music && currentResult->samplesPerBeat > 0)
+                end = juce::jmax (end, model.zoneEnd + currentResult->postLength / currentResult->samplesPerBeat);
+            end = std::ceil (end / bpb - 1.0e-6) * bpb;   // whole bars, so it lands on the grid
+            return juce::String (r == ExportRange::Transition ? "THIS TRANSITION (" : "THIS TRANSITION: STEMS (")
+                 + formatLength (end - model.zoneStart, bpb) + ")";
+        }
     }
     return {};
 }
 
 juce::String KoolaidProcessor::exportLandingBar() const
 {
-    const bool fromZone = settings.exportRange == ExportRange::BuildZone || settings.exportRange == ExportRange::ZoneToEnd;
+    const bool fromZone = settings.exportRange == ExportRange::BuildZone || settings.exportRange == ExportRange::ZoneToEnd
+                       || settings.exportRange == ExportRange::Transition || settings.exportRange == ExportRange::TransitionStems;
     return formatBarPosition (fromZone ? model.zoneStart : 0.0, model);
 }
 
@@ -909,6 +984,17 @@ juce::Array<juce::File> KoolaidProcessor::exportAudio (juce::String& error)
     {
         case ExportRange::BuildZone: a = (int) r->zoneStart; b = (int) r->zoneEnd; break;
         case ExportRange::ZoneToEnd: a = (int) r->zoneStart; break;
+        case ExportRange::Transition:
+        case ExportRange::TransitionStems:
+        {
+            // OUT, IN and anything ringing on after the seam, rounded up to whole bars
+            a = (int) r->zoneStart;
+            const double spbR = r->samplesPerBeat, bar = model.beatsPerBar() * spbR;
+            const double end = (double) r->zoneEnd + juce::jmax (model.inBeats * spbR, (double) r->postLength);
+            // (a few samples of rounding mustn't add a whole extra bar)
+            b = (int) juce::jmin ((double) total, std::round (a + std::ceil ((end - a - 8.0) / bar) * bar));
+            break;
+        }
         default: break;
     }
     if (b - a < 16)
@@ -942,6 +1028,11 @@ juce::Array<juce::File> KoolaidProcessor::exportAudio (juce::String& error)
         case ExportRange::Stems:
             outputs.push_back ({ "Stem Music", section (Layer::music) });
             outputs.push_back ({ "Stem FX", section (Layer::fx) });
+            break;
+        case ExportRange::Transition: outputs.push_back ({ "Transition", section (Layer::mix) }); break;
+        case ExportRange::TransitionStems:
+            outputs.push_back ({ "Transition Music", section (Layer::music) });
+            outputs.push_back ({ "Transition FX", section (Layer::fx) });
             break;
         case ExportRange::FullClip:  outputs.push_back ({ "Full", section (Layer::mix) }); break;
         case ExportRange::BuildZone: outputs.push_back ({ "Zone", section (Layer::mix) }); break;
@@ -1131,7 +1222,7 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
     settings.playbackMode = (PlaybackMode) juce::jlimit (0, 3, (int) t.getProperty ("playbackMode", 0));
     settings.loop = t.getProperty ("loop", settings.loop);
     settings.previewReplaces = t.getProperty ("previewReplaces", settings.previewReplaces);
-    settings.exportRange = (ExportRange) juce::jlimit (0, 4, (int) t.getProperty ("exportRange", 0));
+    settings.exportRange = (ExportRange) juce::jlimit (0, numExportRanges - 1, (int) t.getProperty ("exportRange", 0));
     settings.exportFormat = (ExportFormat) juce::jlimit (0, 3, (int) t.getProperty ("exportFormat", 1));
     settings.uiScale = juce::jlimit (0.4f, 1.5f, (float) t.getProperty ("uiScale", settings.uiScale));
     settings.activeTab = juce::jlimit (0, 4, (int) t.getProperty ("activeTab", 0));
@@ -1507,6 +1598,29 @@ void KoolaidProcessor::removeTransition (int id)
     }
     modelChanged (false);
     if (onModelReplaced) onModelReplaced();
+}
+
+void KoolaidProcessor::applyTransitionTemplate (const TransitionTemplate& t)
+{
+    const double bpb = model.beatsPerBar();
+    model.kind = t.kind;
+    model.moves = t.moves;
+    for (auto& m : model.moves) m.uid = 0;
+    model.zoneStart = model.zoneEnd - t.outBars * bpb;
+    model.inBeats = t.inBars * bpb;
+    restoreMissingSamples();
+    settings.presetName = t.name;
+    settings.presetDirty = false;
+    modelChanged (false);
+}
+
+void KoolaidProcessor::varyTransition()
+{
+    model.moves = varyMoves (model.moves, rng);
+    settings.presetDirty = true;
+    if (! settings.presetName.endsWith (" (Variation)"))
+        settings.presetName = settings.presetName.upToLastOccurrenceOf (" *", false, false) + " (Variation)";
+    modelChanged (true);
 }
 
 void KoolaidProcessor::setTransitionKind (TransitionKind k, bool withStack)

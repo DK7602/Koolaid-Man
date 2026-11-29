@@ -1090,6 +1090,81 @@ public:
                 check (! q.areSectionsEdited(), "section map reset to what the audio says (" + juce::String ((int) q.getSections().size()) + " parts)");
             }
 
+            // export just this transition (OUT, seam, IN), and as stems
+            {
+                q.selectTransition (down);
+                waitForRender (q);
+                q.getSettings().exportRange = km::ExportRange::Transition;
+                q.getSettings().exportFormat = km::ExportFormat::Wav32f;
+                juce::String err3;
+                auto fs = q.exportAudio (err3);
+                juce::AudioFormatManager fm;
+                fm.registerBasicFormats();
+                bool lenOk = false, audioOk = false;
+                if (fs.size() == 1)
+                    if (std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (fs[0])); rd != nullptr)
+                    {
+                        // OUT 2.1-4.1 + IN up to 5.1 = 3 bars
+                        lenOk = std::abs ((double) rd->lengthInSamples - 12.0 * spb) < 2.0;
+                        if (! lenOk) std::cout << "  info  transition export is " << rd->lengthInSamples / spb << " beats (post "
+                                               << q.getResult()->postLength / spb << ", result zone " << q.getResult()->zoneStart / spb << "-" << q.getResult()->zoneEnd / spb << ")" << std::endl;
+                        juce::AudioBuffer<float> b (2, (int) rd->lengthInSamples);
+                        rd->read (&b, 0, b.getNumSamples(), 0, true, true);
+                        const auto rr = q.getResult();
+                        audioOk = rr != nullptr;
+                        for (int i = 0; audioOk && i < b.getNumSamples(); i += 97)
+                            audioOk = std::abs (b.getSample (0, i) - rr->mixAt (0, rr->zoneStart + i)) < 1.0e-6f;
+                    }
+                for (auto& f : fs) f.deleteFile();
+                check (lenOk && audioOk, "export THIS TRANSITION: just its 3 bars, exactly the render " + err3 + " (len " + juce::String ((int) lenOk)
+                       + ", audio " + juce::String ((int) audioOk) + ", " + juce::String (fs.size()) + " files, zone " + juce::String (q.getModel().zoneStart)
+                       + "-" + juce::String (q.getModel().zoneEnd) + " in " + juce::String (q.getModel().inBeats) + ")");
+                q.getSettings().exportRange = km::ExportRange::TransitionStems;
+                auto fs2 = q.exportAudio (err3);
+                check (fs2.size() == 2, "export THIS TRANSITION as stems: music + fx");
+                for (auto& f : fs2) f.deleteFile();
+                q.getSettings().exportRange = km::ExportRange::FullClip;
+            }
+
+            // LAUNCH: from the next bar line, the edited transition, then back to the track
+            {
+                FakePlayHead lph;
+                q.setPlayHead (&lph);
+                q.setSyncPreview (false);
+                waitForRender (q);
+                const auto rr = q.getResult();
+                const int block = 480;
+                juce::AudioBuffer<float> buf (2, block);
+                juce::MidiBuffer noMidi, launchMidi;
+                launchMidi.addEvent (juce::MidiMessage::noteOn (1, KoolaidProcessor::launchNote, (juce::uint8) 100), 10);
+                double ppq = 1.3;   // mid bar 1: it must wait for bar 2
+                bool waited = true, matched = true, handedBack = true;
+                const double startPpq = 4.0;
+                const auto zoneLen = rr->zoneEnd - rr->zoneStart + (juce::int64) (q.getModel().inBeats * spb);
+                for (int k = 0; k < 4000 && ppq < startPpq + zoneLen / spb + 2.0; ++k)
+                {
+                    lph.set (ppq, true);
+                    for (int ch = 0; ch < 2; ++ch) juce::FloatVectorOperations::fill (buf.getWritePointer (ch), 0.0f, block);
+                    q.processBlock (buf, k == 0 ? launchMidi : noMidi);
+                    for (int i = 0; i < block; i += 23)
+                    {
+                        const double at = ppq + i / spb;
+                        const double into = (at - startPpq) * spb;   // samples into the launch
+                        const float v = buf.getSample (0, i);
+                        if (at < startPpq - 1.0e-6) waited &= v == 0.0f;
+                        else if (into > 300 && into < zoneLen - 300)
+                            matched &= std::abs (v - rr->mixAt (0, rr->zoneStart + (juce::int64) std::llround (into))) < 2.0e-3f;
+                        else if (into > zoneLen + 300) handedBack &= v == 0.0f;
+                    }
+                    ppq += block / spb;
+                }
+                check (waited, "LAUNCH (MIDI G#1) waits for the next bar line");
+                check (matched, "LAUNCH plays the edited transition from its OUT start, in time");
+                check (handedBack && q.getLaunchState() == 0, "after the transition, the track plays on untouched");
+                q.setPlayHead (nullptr);
+            }
+
+            q.selectTransition (first);
             // removing the edited transition selects the other one
             q.removeTransition (q.getActiveTransitionId());
             check (q.getTransitions().size() == 1 && q.getActiveTransitionId() == down, "removed the drop; the Down transition is now edited");

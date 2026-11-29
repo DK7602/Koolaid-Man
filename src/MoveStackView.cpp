@@ -301,8 +301,8 @@ void MoveStackView::showRowMenu (int index)
     {
         juce::PopupMenu curves;
         const auto& names = km::curveNames();
-        for (int i = 0; i < names.size() - 1; ++i)
-            curves.addItem (200 + i, names[i], true, m.curve == i);
+        for (int i : km::curveMenuOrder())
+            if (i != km::curveCustom) curves.addItem (200 + i, names[i], true, m.curve == i);
         curves.addSeparator();
         curves.addItem (200 + km::curveCustom, "Custom - Draw It...", true, m.curve == km::curveCustom);
         menu.addSubMenu ("Curve (how it ramps)", curves, km::moveHasRamp (m));

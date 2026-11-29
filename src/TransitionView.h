@@ -28,7 +28,7 @@ public:
     void mouseExit (const juce::MouseEvent&) override;
 
     /** Where the controls are (for tests and the snapshot tool). */
-    enum Control { addBtn = 0, prevBtn, infoBox, nextBtn, kindBox, inBox, sectionsBtn, deleteBtn, numControls };
+    enum Control { addBtn = 0, prevBtn, infoBox, nextBtn, kindBox, inBox, templatesBtn, variationBtn, sectionsBtn, deleteBtn, numControls };
     juce::Rectangle<float> controlBounds (Control c) const { return controls[(size_t) c]; }
 
 private:
@@ -56,6 +56,7 @@ private:
     void showInMenu();
     void showSectionsMenu();
     void showAddMenu();
+    void showTemplatesMenu();
     void stepTransition (int delta);
     void addAt (double seamBeat, km::TransitionKind);
     void songChanged();

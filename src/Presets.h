@@ -36,6 +36,22 @@ std::vector<Move> defaultTransitionMoves (TransitionKind);
 double defaultOutBeats (TransitionKind, double beatsPerBar);
 double defaultInBeats (TransitionKind, double beatsPerBar);
 
+/** TRANSITIONS: a ready-made transition (a kind, how long its OUT and IN parts are, its moves). */
+struct TransitionTemplate
+{
+    juce::String name, genre;
+    TransitionKind kind = TransitionKind::Up;
+    double outBars = 4.0, inBars = 0.0;
+    std::vector<Move> moves;
+    juce::String description;
+};
+const std::vector<TransitionTemplate>& transitionTemplates();
+const juce::StringArray& transitionGenres();
+
+/** VARIATION: the same moves with fresh settings (amounts, variations, lengths, randomness).
+    Locked moves keep theirs. */
+std::vector<Move> varyMoves (const std::vector<Move>&, juce::Random&);
+
 /** ROLL: a fresh, musically sensible stack. */
 std::vector<Move> rollMoves (juce::Random& rng, bool haveDrums, int style = 0);
 

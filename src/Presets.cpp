@@ -34,6 +34,191 @@ std::vector<Move> defaultTransitionMoves (TransitionKind k)
     return {};
 }
 
+const juce::StringArray& transitionGenres()
+{
+    static const juce::StringArray g { "Trap", "Drill", "EDM", "House", "Pop", "R&B" };
+    return g;
+}
+
+const std::vector<TransitionTemplate>& transitionTemplates()
+{
+    using T = MoveType;
+    using K = TransitionKind;
+    using M = Move&;
+    static const std::vector<TransitionTemplate> list = []
+    {
+        std::vector<TransitionTemplate> v;
+        auto add = [&] (const char* name, const char* genre, K kind, double outBars, double inBars, const char* desc, std::vector<Move> mv)
+        {
+            TransitionTemplate t;
+            t.name = name; t.genre = genre; t.kind = kind; t.outBars = outBars; t.inBars = inBars; t.description = desc;
+            t.moves = std::move (mv);
+            v.push_back (std::move (t));
+        };
+        auto in = [] (Move m) { m.onIn = true; return m; };
+
+        // TRAP
+        add ("Trap Rise", "Trap", K::Up, 4, 0, "Hat rolls, a trap fill and a noise sweep, a breath, then the hit", {
+            mk (T::Hats, [] (M m) { m.mode = 1; m.knob = 0.65f; }),
+            mk (T::Filter, [] (M m) { m.mode = 1; m.knob = 0.45f; m.knob2 = 0.4f; }),
+            mk (T::Riser, [] (M m) { m.mode = 0; m.division = 7; m.knob = 0.55f; }),
+            mk (T::DrumFill, [] (M m) { m.mode = 2; m.division = 5; m.knob = 0.8f; }),
+            mk (T::Gap, [] (M m) { m.division = 3; m.knob = 1.0f; }),
+            mk (T::Impact, [] (M m) { m.mode = 1; m.knob = 0.6f; }),
+            mk (T::Boom, [] (M m) { m.mode = 0; m.knob = 0.7f; }) });
+        add ("808 Slide In", "Trap", K::Up, 2, 0, "Only the low end is left as the 808 slides, then the beat slams back", {
+            mk (T::StopTime, [] (M m) { m.mode = 0; m.division = 6; m.knob = 0.9f; }),
+            mk (T::Bass808, [] (M m) { m.mode = 0; m.knob = 0.9f; }),
+            mk (T::ReverseIn, [] (M m) { m.mode = 1; m.division = 4; m.knob = 0.6f; }),
+            mk (T::Boom, [] (M m) { m.mode = 1; m.knob = 0.75f; }) });
+        add ("Half-Time Hit", "Trap", K::Up, 2, 0, "The last bar drops to half-time and an octave down, then the drop", {
+            mk (T::HalfTime, [] (M m) { m.mode = 0; m.division = 6; m.knob = 1.0f; }),
+            mk (T::Filter, [] (M m) { m.mode = 0; m.knob = 0.55f; m.knob2 = 0.45f; }),
+            mk (T::Gap, [] (M m) { m.division = 3; m.knob = 1.0f; }),
+            mk (T::Impact, [] (M m) { m.mode = 0; m.knob = 0.65f; }) });
+        add ("Trap Break Down", "Trap", K::Down, 1, 2, "The beat echoes out, the new part opens up from thin, a sub drops away", {
+            mk (T::EchoOut, [] (M m) { m.mode = 1; m.division = 4; m.knob = 0.6f; }),
+            mk (T::FilterHandoff, [] (M m) { m.mode = 0; m.division = 6; m.knob = 0.55f; }),
+            mk (T::Downlifter, [] (M m) { m.mode = 1; m.division = 7; m.knob = 0.55f; }) });
+        add ("Beat Switch Stop", "Trap", K::Switch, 1, 1, "Everything but the vocal cuts out, then the new beat lands with its bass a beat late", {
+            mk (T::StopTime, [] (M m) { m.mode = 2; m.division = 5; m.knob = 1.0f; }),
+            mk (T::TapeStop, [] (M m) { m.division = 4; m.knob = 0.5f; }),
+            mk (T::Impact, [] (M m) { m.mode = 1; m.knob = 0.55f; }),
+            mk (T::BassSwap, [] (M m) { m.mode = 1; m.division = 4; m.knob = 0.5f; }) });
+
+        // DRILL
+        add ("Drill Slide Up", "Drill", K::Up, 2, 0, "Triplet hats and a kick run into a long 808 dive", {
+            mk (T::Hats, [] (M m) { m.mode = 1; m.knob = 0.6f; }),
+            mk (T::DrumFill, [] (M m) { m.mode = 1; m.division = 5; m.knob = 0.75f; }),
+            mk (T::Filter, [] (M m) { m.mode = 1; m.knob = 0.4f; m.knob2 = 0.35f; }),
+            mk (T::Gap, [] (M m) { m.division = 3; m.knob = 1.0f; }),
+            mk (T::Boom, [] (M m) { m.mode = 2; m.knob = 0.8f; }) });
+        add ("Drill Stop", "Drill", K::Down, 1, 1, "Only the drum hits are left, the last beat echoes, noise falls away", {
+            mk (T::StopTime, [] (M m) { m.mode = 3; m.division = 5; m.knob = 1.0f; }),
+            mk (T::EchoOut, [] (M m) { m.mode = 0; m.division = 4; m.knob = 0.55f; }),
+            mk (T::Downlifter, [] (M m) { m.mode = 0; m.division = 6; m.knob = 0.5f; }) });
+        add ("Drill Rewind Switch", "Drill", K::Switch, 1, 1, "A DJ rewind, the next beat reversed into the seam, a full bass swap", {
+            mk (T::Scratch, [] (M m) { m.mode = 1; m.division = 5; m.knob = 0.6f; }),
+            mk (T::ReverseIn, [] (M m) { m.mode = 0; m.division = 4; m.knob = 0.7f; }),
+            mk (T::BassSwap, [] (M m) { m.mode = 2; m.division = 4; m.knob = 0.5f; }) });
+        add ("Drill Tape Break", "Drill", K::Down, 1, 2, "A tape stop, then the new part rises out of a high-pass under a dark verb", {
+            mk (T::TapeStop, [] (M m) { m.division = 5; m.knob = 0.55f; }),
+            mk (T::FilterHandoff, [] (M m) { m.mode = 1; m.division = 6; m.knob = 0.5f; }),
+            in (mk (T::Atmos, [] (M m) { m.mode = 5; m.knob = 0.55f; m.knob2 = 0.35f; })) });
+
+        // EDM
+        add ("Big Room Build", "EDM", K::Up, 8, 0, "Uplifter, snare fill, high-pass, mono squeeze, silence, then the full-width drop", {
+            mk (T::DrumMoves, [] (M m) { m.mode = 0; m.knob = 0.85f; }),
+            mk (T::Filter, [] (M m) { m.mode = 1; m.knob = 0.5f; m.knob2 = 0.45f; }),
+            mk (T::Width, [] (M m) { m.mode = 0; m.division = 8; m.knob = 0.9f; }),
+            mk (T::Riser, [] (M m) { m.mode = 1; m.division = 8; m.knob = 0.6f; }),
+            mk (T::Gap, [] (M m) { m.division = 4; m.knob = 1.0f; }),
+            mk (T::Impact, [] (M m) { m.mode = 0; m.knob = 0.75f; }),
+            mk (T::Boom, [] (M m) { m.mode = 1; m.knob = 0.7f; }) });
+        add ("Festival Snare Roll", "EDM", K::Up, 4, 0, "A snare roll and an endless barber-pole rise into the crash", {
+            mk (T::DrumMoves, [] (M m) { m.mode = 2; m.knob = 0.85f; }),
+            mk (T::Phaser, [] (M m) { m.mode = 0; m.division = 8; m.knob = 0.65f; }),
+            mk (T::Riser, [] (M m) { m.mode = 0; m.division = 7; m.knob = 0.55f; }),
+            mk (T::Gap, [] (M m) { m.division = 3; m.knob = 1.0f; }),
+            mk (T::Impact, [] (M m) { m.mode = 0; m.knob = 0.7f; }) });
+        add ("Drop-Out Wash", "EDM", K::Down, 2, 4, "The drop darkens, the breakdown blooms out of a cathedral wash", {
+            mk (T::FilterHandoff, [] (M m) { m.mode = 0; m.division = 7; m.knob = 0.6f; }),
+            mk (T::DelayThrow, [] (M m) { m.mode = 0; m.division = 4; m.knob = 0.6f; }),
+            in (mk (T::Atmos, [] (M m) { m.mode = 1; m.knob = 0.7f; m.knob2 = 0.5f; })),
+            mk (T::Downlifter, [] (M m) { m.mode = 2; m.division = 7; m.knob = 0.55f; }) });
+        add ("Filter Switch", "EDM", K::Switch, 2, 2, "High-pass out, low-pass in, the bass handed over on the bar", {
+            mk (T::FilterHandoff, [] (M m) { m.mode = 1; m.division = 6; m.knob = 0.55f; }),
+            mk (T::BassSwap, [] (M m) { m.mode = 2; m.division = 5; m.knob = 0.5f; }),
+            mk (T::RevCrash, [] (M m) { m.mode = 0; m.division = 6; m.knob = 0.55f; }) });
+        add ("Tape Crush Down", "EDM", K::Down, 1, 2, "Tape stop into a crushed breakdown that cleans up as it goes", {
+            mk (T::TapeStop, [] (M m) { m.division = 5; m.knob = 0.6f; }),
+            in (mk (T::Bitcrush, [] (M m) { m.mode = 1; m.division = 7; m.knob = 0.6f; })),
+            mk (T::Downlifter, [] (M m) { m.mode = 1; m.division = 6; m.knob = 0.5f; }) });
+
+        // HOUSE
+        add ("Filter Rise", "House", K::Up, 8, 0, "The classic: a long high-pass rise, the pump getting harder, a noise sweep", {
+            mk (T::Filter, [] (M m) { m.mode = 1; m.knob = 0.45f; m.knob2 = 0.5f; }),
+            mk (T::Pump, [] (M m) { m.mode = 2; m.division = 4; m.knob = 0.6f; }),
+            mk (T::Riser, [] (M m) { m.mode = 0; m.division = 8; m.knob = 0.5f; }),
+            mk (T::Gap, [] (M m) { m.mode = 1; m.division = 3; m.knob = 0.9f; }) });
+        add ("Bass Swap Mix", "House", K::Switch, 4, 4, "A DJ handover: low-pass out, high-pass in, the bass swapped on the one", {
+            mk (T::FilterHandoff, [] (M m) { m.mode = 0; m.division = 7; m.knob = 0.45f; }),
+            mk (T::BassSwap, [] (M m) { m.mode = 2; m.division = 6; m.knob = 0.55f; }),
+            mk (T::DelayThrow, [] (M m) { m.mode = 1; m.division = 4; m.knob = 0.5f; }) });
+        add ("House Breakdown", "House", K::Down, 2, 4, "Ping-pong echoes out, the breakdown opens in a big hall", {
+            mk (T::EchoOut, [] (M m) { m.mode = 1; m.division = 4; m.knob = 0.65f; }),
+            in (mk (T::Atmos, [] (M m) { m.mode = 0; m.knob = 0.6f; m.knob2 = 0.45f; })),
+            in (mk (T::Filter, [] (M m) { m.mode = 0; m.knob = 0.45f; m.knob2 = 0.35f; })) });
+        add ("Pump Build", "House", K::Up, 4, 0, "The sidechain digs in, a snare run, a crash that falls away", {
+            mk (T::Pump, [] (M m) { m.mode = 2; m.division = 4; m.knob = 0.7f; }),
+            mk (T::DrumFill, [] (M m) { m.mode = 0; m.division = 6; m.knob = 0.7f; }),
+            mk (T::Riser, [] (M m) { m.mode = 1; m.division = 7; m.knob = 0.5f; }),
+            mk (T::Impact, [] (M m) { m.mode = 2; m.knob = 0.6f; }) });
+
+        // POP
+        add ("Pre-Chorus Lift", "Pop", K::Up, 4, 0, "Uplifter, a reverse crash and a snare run into the chorus", {
+            mk (T::Riser, [] (M m) { m.mode = 1; m.division = 7; m.knob = 0.5f; }),
+            mk (T::RevCrash, [] (M m) { m.mode = 0; m.division = 6; m.knob = 0.55f; }),
+            mk (T::DrumFill, [] (M m) { m.mode = 0; m.division = 5; m.knob = 0.65f; }),
+            mk (T::Gap, [] (M m) { m.division = 2; m.knob = 0.9f; }),
+            mk (T::Impact, [] (M m) { m.mode = 0; m.knob = 0.55f; }) });
+        add ("Chorus Drop-Out", "Pop", K::Down, 1, 2, "Just the vocal for two beats, then the verse floats in on a plate", {
+            mk (T::StopTime, [] (M m) { m.mode = 2; m.division = 5; m.knob = 1.0f; }),
+            in (mk (T::Atmos, [] (M m) { m.mode = 4; m.knob = 0.5f; m.knob2 = 0.4f; })),
+            mk (T::Downlifter, [] (M m) { m.mode = 0; m.division = 6; m.knob = 0.4f; }) });
+        add ("Swell Switch", "Pop", K::Switch, 1, 1, "The next section's downbeat swells in backwards, with a reverb pre-verb", {
+            mk (T::ReverseIn, [] (M m) { m.mode = 1; m.division = 5; m.knob = 0.65f; }),
+            mk (T::PreVerb, [] (M m) { m.mode = 0; m.division = 6; m.knob = 0.5f; }),
+            mk (T::Impact, [] (M m) { m.mode = 1; m.knob = 0.45f; }) });
+        add ("Bridge Fall", "Pop", K::Down, 2, 2, "Echo out of the chorus, the bridge opens up from a high-pass", {
+            mk (T::EchoOut, [] (M m) { m.mode = 0; m.division = 4; m.knob = 0.55f; }),
+            mk (T::FilterHandoff, [] (M m) { m.mode = 0; m.division = 6; m.knob = 0.5f; }),
+            in (mk (T::Width, [] (M m) { m.mode = 1; m.division = 7; m.knob = 0.6f; })) });
+
+        // R&B
+        add ("Smooth Rise", "R&B", K::Up, 2, 0, "A dark reverse wash, a plate swell, a soft breath before the hook", {
+            mk (T::RevCrash, [] (M m) { m.mode = 2; m.division = 6; m.knob = 0.5f; }),
+            mk (T::Atmos, [] (M m) { m.mode = 4; m.knob = 0.5f; m.knob2 = 0.4f; }),
+            mk (T::Filter, [] (M m) { m.mode = 1; m.knob = 0.35f; m.knob2 = 0.3f; }),
+            mk (T::Gap, [] (M m) { m.mode = 1; m.division = 2; m.knob = 0.8f; }) });
+        add ("Tape Slow-Down", "R&B", K::Down, 1, 2, "The bar slows like a record, a sub drops, the next part opens up", {
+            mk (T::HalfTime, [] (M m) { m.mode = 2; m.division = 6; m.knob = 1.0f; }),
+            mk (T::Downlifter, [] (M m) { m.mode = 1; m.division = 6; m.knob = 0.5f; }),
+            in (mk (T::Filter, [] (M m) { m.mode = 0; m.knob = 0.4f; m.knob2 = 0.3f; })) });
+        add ("Vinyl Switch", "R&B", K::Switch, 1, 1, "A rewind, the next beat backwards, the new bass a beat late", {
+            mk (T::Scratch, [] (M m) { m.mode = 1; m.division = 5; m.knob = 0.5f; }),
+            mk (T::ReverseIn, [] (M m) { m.mode = 0; m.division = 4; m.knob = 0.6f; }),
+            mk (T::BassSwap, [] (M m) { m.mode = 1; m.division = 4; m.knob = 0.5f; }) });
+        add ("Velvet Break", "R&B", K::Down, 2, 4, "Low-pass and tape echo out, the break opens in a soft cloud", {
+            mk (T::FilterHandoff, [] (M m) { m.mode = 2; m.division = 7; m.knob = 0.55f; }),
+            mk (T::DelayThrow, [] (M m) { m.mode = 2; m.division = 4; m.knob = 0.55f; }),
+            in (mk (T::Atmos, [] (M m) { m.mode = 3; m.knob = 0.6f; m.knob2 = 0.45f; })) });
+        return v;
+    }();
+    return list;
+}
+
+std::vector<Move> varyMoves (const std::vector<Move>& moves, juce::Random& rng)
+{
+    auto out = moves;
+    for (auto& m : out)
+    {
+        if (m.locked) continue;
+        m.seed = (juce::uint32) rng.nextInt (1 << 30);
+        m.knob = juce::jlimit (0.15f, 1.0f, m.knob + (rng.nextFloat() - 0.5f) * 0.3f);
+        if (m.type == MoveType::Filter || m.type == MoveType::Atmos)
+            m.knob2 = juce::jlimit (0.1f, 0.9f, m.knob2 + (rng.nextFloat() - 0.5f) * 0.3f);
+        const int numModes = modeNames (m.type).size();
+        // sometimes a different variation (but a sweep stays a sweep, a static filter static)
+        if (numModes > 1 && rng.nextFloat() < 0.3f && m.type != MoveType::Filter)
+            m.mode = rng.nextInt (numModes);
+        if (m.type == MoveType::Atmos && m.onIn && m.mode == 6) m.mode = 1;   // (no reverse swell on the IN side)
+        if (moveHasLength (m.type) && ! m.inSeconds && rng.nextFloat() < 0.4f)
+            m.division = juce::jlimit (2, 8, m.division + (rng.nextBool() ? 1 : -1));
+    }
+    return out;
+}
+
 double defaultOutBeats (TransitionKind k, double bpb) { return k == TransitionKind::Up ? 4.0 * bpb : (k == TransitionKind::Down ? 2.0 * bpb : bpb); }
 double defaultInBeats (TransitionKind k, double bpb)  { return k == TransitionKind::Up ? 0.0 : (k == TransitionKind::Down ? 2.0 * bpb : bpb); }
 

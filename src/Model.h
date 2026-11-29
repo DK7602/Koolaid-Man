@@ -193,7 +193,11 @@ int canonicalOrder (MoveType);                // used when Roll / power adds mov
 
 const juce::StringArray& atmosTypeNames();    // the seven reverbs
 
-enum CurveShape { curveAuto = 0, curveLinear, curveEaseIn, curveEaseOut, curveS, curveLate, curveSteps, curveCustom, numCurveShapes };
+enum CurveShape { curveAuto = 0, curveLinear, curveEaseIn, curveEaseOut, curveS, curveLate, curveSteps, curveCustom,
+                  curveFall, curveDip,   // (added later, so they come after Custom in saved projects)
+                  numCurveShapes };
+/** The shapes in menu order (Custom last). */
+const std::vector<int>& curveMenuOrder();
 const juce::StringArray& curveNames();
 /** Does this move ramp over time (so its curve matters)? */
 bool moveHasRamp (const Move&);
@@ -260,7 +264,10 @@ using AnalysisPtr = std::shared_ptr<const DrumAnalysis>;
 
 //==============================================================================
 enum class PlaybackMode : int { PreDrop = 0, FullClip, IntoDrop, Original };
-enum class ExportRange : int { FullClip = 0, BuildZone, ZoneToEnd, FxLayer, Stems };
+enum class ExportRange : int { FullClip = 0, BuildZone, ZoneToEnd, FxLayer, Stems,
+                               Transition,        // just the edited transition: OUT, the seam and IN (and any hits ringing on)
+                               TransitionStems }; // the same as music + fx stems
+constexpr int numExportRanges = 7;
 enum class ExportFormat : int { Wav16 = 0, Wav24, Wav32f, Aiff24 };
 
 juce::StringArray playbackModeNames();

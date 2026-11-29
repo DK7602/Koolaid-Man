@@ -261,8 +261,16 @@ juce::String knobValueText (const Move& m, int which)
 
 const juce::StringArray& curveNames()
 {
-    static const juce::StringArray names { "Auto", "Linear", "Ease In", "Ease Out", "S-Curve", "Late Rush", "Steps", "Custom" };
+    static const juce::StringArray names { "Auto", "Linear", "Ease In", "Ease Out", "S-Curve", "Late Rush", "Steps", "Custom",
+                                           "Fall (Strong First)", "Dip & Rise" };
     return names;
+}
+
+const std::vector<int>& curveMenuOrder()
+{
+    static const std::vector<int> order { curveAuto, curveLinear, curveEaseIn, curveEaseOut, curveS, curveLate, curveSteps,
+                                          curveFall, curveDip, curveCustom };
+    return order;
 }
 
 bool moveHasRamp (const Move& m)
@@ -305,6 +313,8 @@ double shapeCurve (const Move& m, double t, double autoPow)
         case curveS:       return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);   // smootherstep
         case curveLate:    return std::pow (t, 5.0);
         case curveSteps:   return juce::jmin (1.0, std::floor (t * 4.0 + 1.0e-9) / 3.0);   // 4 steps, full on the last
+        case curveFall:    return 1.0 - t * t * (3.0 - 2.0 * t);                                  // full first, easing away
+        case curveDip:     return 1.0 - 0.8 * std::sin (juce::MathConstants<double>::pi * t);     // full, a dip, full again
         case curveCustom:
         {
             const double x = t * 15.0;

@@ -504,19 +504,49 @@ namespace
                 g.setFont (sk.bold (14.0f));
                 g.drawText (km::LiveEngine::noteName (i), pill, juce::Justification::centred);
             }
-            drawShadowText (g, "HOLD A PAD WHILE YOUR DAW PLAYS   /   MIDI NOTES C1-G1 PLAY THEM TOO   /   OR AUTOMATE THE \"LIVE\" PARAMETERS",
-                            { 8.0f, (float) getHeight() - 30.0f, (float) getWidth() - 16.0f, 22.0f }, sk.bold (15.0f),
+            // LAUNCH: the edited transition from the next bar line
+            {
+                const auto r = launchBounds();
+                const int st = proc.getLaunchState();
+                const bool on = st == 2 || (st == 1 && (blink / 8) % 2 == 0);
+                const juce::Colour c1 (0xffff2d9b), c2 (0xffffe14a);
+                juce::ColourGradient grad (c1.withAlpha (on ? 1.0f : 0.55f), r.getX(), 0, c2.withAlpha (on ? 1.0f : 0.5f), r.getRight(), 0, false);
+                g.setGradientFill (grad);
+                g.fillRoundedRectangle (r, 12.0f);
+                g.setColour (juce::Colours::white.withAlpha (on ? 0.95f : 0.6f));
+                g.drawRoundedRectangle (r.reduced (1.0f), 12.0f, on ? 2.5f : 1.5f);
+                const juce::String txt = st == 2 ? "LAUNCHED  -  PLAYING THE TRANSITION"
+                                       : (st == 1 ? "WAITING FOR THE NEXT BAR..." : "LAUNCH THIS TRANSITION  (FROM THE NEXT BAR)");
+                drawShadowText (g, txt, r.withTrimmedRight (60.0f), sk.heavyItalic (22.0f), juce::Justification::centred,
+                                juce::Colours::white, juce::Colour (0x99000000));
+                const juce::Rectangle<float> pill (r.getRight() - 54.0f, r.getCentreY() - 10.0f, 44.0f, 20.0f);
+                g.setColour (juce::Colour (0x8c000000));
+                g.fillRoundedRectangle (pill, 10.0f);
+                g.setColour (juce::Colours::white.withAlpha (0.9f));
+                g.setFont (sk.bold (14.0f));
+                g.drawText (km::LiveEngine::noteName (KoolaidProcessor::launchNote - km::LiveEngine::firstNote), pill, juce::Justification::centred);
+            }
+            drawShadowText (g, "HOLD A PAD WHILE YOUR DAW PLAYS   /   MIDI NOTES C1-G#1   /   OR AUTOMATE THE \"LIVE\" PARAMETERS",
+                            { 8.0f, (float) getHeight() - 22.0f, (float) getWidth() - 16.0f, 20.0f }, sk.bold (14.0f),
                             juce::Justification::centred, col::textDim, col::shadow);
         }
 
         void mouseDown (const juce::MouseEvent& e) override
         {
+            if (launchBounds().contains (e.position)) { proc.launchTransition(); repaint(); return; }
             pressed = padAt (e.position);
             if (pressed >= 0) proc.setLivePad (pressed, true);
         }
         void mouseUp (const juce::MouseEvent&) override { releaseHeld(); }
         void mouseMove (const juce::MouseEvent& e) override
         {
+            if (launchBounds().contains (e.position))
+            {
+                hoverPad = 99;
+                if (setTooltipText) setTooltipText ("Plays the transition you're editing (its OUT part, the seam and its IN part) from the next bar line, "
+                                                    "then hands back to your track. MIDI G#1 or the \"Launch Transition\" parameter do the same.");
+                return;
+            }
             const int p = padAt (e.position);
             setTooltipFor (p);
         }
@@ -527,9 +557,10 @@ namespace
         juce::Rectangle<float> padBounds (int i) const
         {
             const int col = i % 4, row = i / 4;
-            const float w = (950.0f - 3.0f * 12.0f) / 4.0f, h = 96.0f;
-            return { 8.0f + col * (w + 12.0f), 12.0f + row * (h + 12.0f), w, h };
+            const float w = (950.0f - 3.0f * 12.0f) / 4.0f, h = 84.0f;
+            return { 8.0f + col * (w + 12.0f), 8.0f + row * (h + 10.0f), w, h };
         }
+        juce::Rectangle<float> launchBounds() const { return { 8.0f, 196.0f, 950.0f, 30.0f }; }
         int padAt (juce::Point<float> p) const
         {
             for (int i = 0; i < km::LiveEngine::numPads; ++i)
@@ -545,6 +576,8 @@ namespace
         void timerCallback() override
         {
             bool changed = false;
+            ++blink;
+            if (proc.getLaunchState() != lastLaunch || proc.getLaunchState() == 1) { lastLaunch = proc.getLaunchState(); changed = true; }
             for (int i = 0; i < km::LiveEngine::numPads; ++i)
             {
                 const float a = juce::jmax (proc.getLiveActivity (i), proc.isLivePadHeld (i) ? 1.0f : 0.0f);
@@ -556,7 +589,7 @@ namespace
         KoolaidProcessor& proc;
         std::array<juce::Rectangle<float>, km::LiveEngine::numPads> pads;
         std::array<float, km::LiveEngine::numPads> shown {};
-        int pressed = -1, hoverPad = -2;
+        int pressed = -1, hoverPad = -2, blink = 0, lastLaunch = 0;
     };
 
     /** A LivePanel with a tooltip. */
