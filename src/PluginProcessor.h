@@ -191,7 +191,11 @@ public:
     std::vector<km::Section> getSections() const;
     bool areSectionsEdited() const { return sectionsEdited; }
     void setSections (std::vector<km::Section>);   // your corrections (saved with the project)
-    void resetSections();                          // back to what was found in the audio
+    void resetSections();                          // back to what was found in the audio (or one part, in Manual)
+    /** AUTO MAP (found from the audio, the default) or MANUAL (you draw the lines; it starts as
+        one part, or as a copy of the auto map). Saved with the project. */
+    void setSectionsManual (bool manual, bool startFromAutoMap = false);
+    bool areSectionsManual() const { return sectionsManual; }
     /** A transition on the line between section i - 1 and section i, of the kind the energy
         change suggests. Returns its id (0 if there's no room). */
     int addTransitionAtSection (int i);
@@ -299,7 +303,7 @@ private:
     juce::uint32 lastEditTime = 0;
     bool restoring = false;
     std::vector<km::Section> userSections;
-    bool sectionsEdited = false;
+    bool sectionsEdited = false, sectionsManual = false;
     EditState abSlots[2];
     bool abUsed[2] { false, false };
     int abActive = 0;

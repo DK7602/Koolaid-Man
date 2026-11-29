@@ -202,13 +202,16 @@ void TransitionView::paint (juce::Graphics& g)
         g.fillRoundedRectangle (r, 4.0f);
         g.setColour (c.brighter (0.4f).withAlpha (0.9f));
         g.drawRoundedRectangle (r.reduced (0.5f), 4.0f, 1.0f);
-        const juce::String name = km::sectionLabelNames()[(int) s.label];
+        const juce::String name = (proc.areSectionsManual() && sections.size() == 1) ? juce::String() : km::sectionLabelNames()[(int) s.label];
         const auto f = sk.bold (14.5f);
         if (r.getWidth() > juce::GlyphArrangement::getStringWidth (f, name) + 8.0f)
             drawShadowText (g, name, r, f, juce::Justification::centred, juce::Colours::white, juce::Colour (0x8c000000));
         else if (r.getWidth() > 14.0f)
             drawShadowText (g, name.substring (0, 1), r, f, juce::Justification::centred, juce::Colours::white, juce::Colour (0x8c000000));
     }
+    if (proc.areSectionsManual() && sections.size() == 1)
+        drawShadowText (g, "MANUAL MAP: CLICK THE STRIP TO SPLIT IT INTO PARTS, THEN NAME THEM", strip, sk.bold (14.0f),
+                        juce::Justification::centred, juce::Colours::white, juce::Colour (0x8c000000));
     // the lines between parts: a "+" to put a transition there
     for (int i = 1; i < (int) sections.size(); ++i)
     {
@@ -384,7 +387,7 @@ void TransitionView::paint (juce::Graphics& g)
     pill (inBox, "IN: " + (m.inBeats < 0.01 ? juce::String ("NONE") : km::formatLength (m.inBeats, bpb)) + "  v", true, false);
     pill (templatesBtn, "TEMPLATES  v", true, false);
     pill (variationBtn, "VARIATION", ! m.moves.empty(), false);
-    pill (sectionsBtn, juce::String (proc.areSectionsEdited() ? "SECTIONS*" : "SECTIONS") + "  v", true, false);
+    pill (sectionsBtn, juce::String (proc.areSectionsManual() ? "MANUAL MAP" : (proc.areSectionsEdited() ? "AUTO MAP*" : "AUTO MAP")) + "  v", true, false);
     pill (deleteBtn, "DELETE", n > 1, false);
 }
 
@@ -738,9 +741,14 @@ void TransitionView::showInMenu()
 void TransitionView::showSectionsMenu()
 {
     juce::PopupMenu menu;
+    const bool manual = proc.areSectionsManual();
     menu.addSectionHeader ("SECTION MAP (" + juce::String ((int) sections.size()) + " PARTS)");
+    menu.addItem (10, "AUTO MAP: find the parts from the audio", true, ! manual);
+    menu.addItem (11, "MANUAL: draw the parts yourself (start from one part)", true, manual && ! proc.areSectionsEdited());
+    menu.addItem (12, "MANUAL: start from the Auto Map, then change it", true, manual && proc.areSectionsEdited());
+    menu.addSeparator();
     menu.addItem (1, "Put a transition on every line (suggested kinds)", sections.size() > 1);
-    menu.addItem (2, "Find the parts again (from the audio)", proc.areSectionsEdited());
+    menu.addItem (2, manual ? "Clear the manual map (back to one part)" : "Undo my changes (find the parts again)", proc.areSectionsEdited());
     menu.addSeparator();
     menu.addItem (3, "How it works...");
     menu.showMenuAsync (menuOptionsFor (this), [this] (int r)
@@ -761,12 +769,17 @@ void TransitionView::showSectionsMenu()
                                                         "Every line already has a transition, or there's no room next to the ones you have.");
         }
         else if (r == 2) { proc.resetSections(); songChanged(); }
+        else if (r == 10) { proc.setSectionsManual (false); songChanged(); }
+        else if (r == 11) { proc.setSectionsManual (true, false); songChanged(); }
+        else if (r == 12) { proc.setSectionsManual (true, true); songChanged(); }
         else if (r == 3)
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Section map",
                 "Koolaid Man listens to how the sound, harmony, loudness, low end and drums change from bar to bar, "
                 "and draws a line wherever the song moves into a new part.\n\n"
                 "Click a line to put a transition there (the suggested kind follows the energy: into a drop = Up, "
-                "out of one = Down, otherwise Switch). Drag a line to move it, click a part to rename or split it.");
+                "out of one = Down, otherwise Switch). Drag a line to move it, click a part to rename or split it.\n\n"
+                "AUTO MAP finds the parts for you. MANUAL starts as one part (or a copy of the auto map) and you draw "
+                "the lines: click a part and choose Split, then name it.");
     });
 }
 

@@ -1090,6 +1090,30 @@ public:
                 q.resetSections();
                 waitForRender (q);
                 check (! q.areSectionsEdited(), "section map reset to what the audio says (" + juce::String ((int) q.getSections().size()) + " parts)");
+
+                // MANUAL map: starts as one part (or a copy of the auto map), you draw the lines; saved; back to AUTO
+                const auto autoMap = q.getSections();
+                q.setSectionsManual (true, false);
+                check (q.areSectionsManual() && q.getSections().size() == 1 && q.getSections()[0].end > 0.0, "MANUAL map starts as one part");
+                auto split = q.getSections();
+                km::Section second = split[0];
+                second.start = 16.0;
+                second.label = km::SectionLabel::Drop;
+                split[0].end = 16.0;
+                split.push_back (second);
+                q.setSections (split);
+                juce::MemoryBlock mm;
+                q.getStateInformation (mm);
+                KoolaidProcessor q5;
+                q5.setRateAndBufferSizeDetails (sr, 512);
+                q5.prepareToPlay (sr, 512);
+                q5.setStateInformation (mm.getData(), (int) mm.getSize());
+                check (q5.areSectionsManual() && q5.getSections().size() == 2 && q5.getSections()[1].label == km::SectionLabel::Drop,
+                       "a manual map (split into two parts) is saved with the project");
+                q.setSectionsManual (true, true);
+                check (q.getSections().size() == autoMap.size(), "MANUAL can start from a copy of the auto map");
+                q.setSectionsManual (false);
+                check (! q.areSectionsManual() && ! q.areSectionsEdited() && q.getSections().size() == autoMap.size(), "back to AUTO MAP");
             }
 
             // export just this transition (OUT, seam, IN), and as stems

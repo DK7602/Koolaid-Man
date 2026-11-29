@@ -1147,6 +1147,7 @@ void KoolaidProcessor::getStateInformation (juce::MemoryBlock& destData)
         sb.setProperty ("atTransition", b.atTransition, nullptr);
         t.appendChild (sb, nullptr);
     }
+    t.setProperty ("sectionsManual", sectionsManual, nullptr);
     if (sectionsEdited)
     {
         juce::ValueTree sc ("SECTIONS");
@@ -1307,6 +1308,7 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
             }
     userSections.clear();
     sectionsEdited = false;
+    sectionsManual = t.getProperty ("sectionsManual", false);
     if (auto sc = t.getChildWithName ("SECTIONS"); sc.isValid())
     {
         for (auto c : sc)
@@ -1716,9 +1718,39 @@ std::vector<Section> KoolaidProcessor::getSections() const
 {
     if (sectionsEdited && ! userSections.empty())
         return userSections;
+    if (sectionsManual)
+    {
+        // a manual map starts as one part: you draw the lines
+        const double clipBeats = model.clipLengthBeats();
+        if (clipBeats <= 0.0) return {};
+        Section whole;
+        whole.start = 0.0;
+        whole.end = clipBeats;
+        whole.label = SectionLabel::Part;
+        return { whole };
+    }
     if (auto a = getAnalysis(); a != nullptr && currentResult != nullptr && currentResult->source == model.music)
         return a->sections;
     return {};
+}
+
+void KoolaidProcessor::setSectionsManual (bool manual, bool startFromAutoMap)
+{
+    if (manual)
+    {
+        std::vector<Section> start;
+        if (startFromAutoMap)
+            if (auto a = getAnalysis(); a != nullptr && currentResult != nullptr && currentResult->source == model.music)
+                start = a->sections;
+        sectionsManual = true;
+        resetSections();
+        if (! start.empty()) setSections (start);
+    }
+    else
+    {
+        sectionsManual = false;
+        resetSections();   // back to what the audio says
+    }
 }
 
 void KoolaidProcessor::setSections (std::vector<Section> s)

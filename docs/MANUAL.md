@@ -270,7 +270,8 @@ Click **TRANSITIONS** next to TIMELINE. You see the whole song:
 - **The section map** (the coloured strip): Koolaid Man listens to how the sound, harmony, loudness, low end and drums change from bar to bar and splits your song into its parts: INTRO, VERSE, BUILD, DROP, BREAK, OUTRO. It works from the audio (a plug-in can't read Cubase's markers), so check it:
   - **Click a line** between two parts to put a transition there. The kind the energy change suggests comes first (into a drop = UP, out of one = DOWN, otherwise SWITCH).
   - **Drag a line** to move it. **Click a part** to rename it or split it.
-  - **SECTIONS** > *Put a transition on every line* does them all at once. *Find the parts again* undoes your corrections.
+  - **AUTO MAP or MANUAL** (the SECTIONS button): AUTO MAP finds the parts for you. MANUAL is for drawing them yourself: it starts as one part (or as a copy of the auto map), and you **click the strip > Split** to add a line, then name each part. Your choice is saved with the project.
+  - *Put a transition on every line* does them all at once. *Undo my changes* takes the map back to the audio's (or, in MANUAL, back to one part).
 - **The song**, with every transition on it. **Click** one to edit it: its moves fill the moves stack and the cards, exactly like a drop. On the one you're editing, **drag** the handles under it: the pink one moves where OUT starts, the white one moves the whole transition, the cyan one sets how far IN reaches. Click an empty spot to put a transition there.
 - **The control bar**:
   - **+ ADD TRANSITION**: on a section line, on every line, or click the song.
