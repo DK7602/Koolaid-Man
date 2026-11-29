@@ -167,6 +167,15 @@ public:
     void setTransitionKind (km::TransitionKind, bool withStack);
     km::Transition activeTransition() const;
 
+    /** SECTION MAP: the song's parts (found from the audio, or as you corrected them). */
+    std::vector<km::Section> getSections() const;
+    bool areSectionsEdited() const { return sectionsEdited; }
+    void setSections (std::vector<km::Section>);   // your corrections (saved with the project)
+    void resetSections();                          // back to what was found in the audio
+    /** A transition on the line between section i - 1 and section i, of the kind the energy
+        change suggests. Returns its id (0 if there's no room). */
+    int addTransitionAtSection (int i);
+
     float getBuildAmount() const { return buildParam->get() / 100.0f; }
     float getTension() const { return tensionParam->get() / 100.0f; }
     void setTension (float v01, bool gestureStart, bool gestureEnd);
@@ -261,6 +270,8 @@ private:
     EditState committed;
     juce::uint32 lastEditTime = 0;
     bool restoring = false;
+    std::vector<km::Section> userSections;
+    bool sectionsEdited = false;
     EditState abSlots[2];
     bool abUsed[2] { false, false };
     int abActive = 0;

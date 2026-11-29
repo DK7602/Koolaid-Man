@@ -44,6 +44,10 @@ enum class MoveType : int
 
 constexpr int numMoveTypes = (int) MoveType::NumTypes;
 
+/** TRANSITIONS: what a transition does to the song's energy. */
+enum class TransitionKind : int { Up = 0, Down, Switch };
+constexpr int numTransitionKinds = 3;
+
 /** Moves that play after the drop (on the downbeat) rather than inside the build zone. */
 inline bool playsAfterDrop (MoveType t) { return t == MoveType::Impact || t == MoveType::Boom; }
 
@@ -198,11 +202,28 @@ juce::String keyShortName (int tonic, bool minor);     // "F#m"
 /** Frequency of pitch class 'tonic' in the octave [lowHz, 2 * lowHz). */
 double pitchClassHz (int tonic, double lowHz);
 
+/** SECTION MAP: the song's parts, found from the audio (bar-aligned). */
+enum class SectionLabel : int { Intro = 0, Verse, Build, Drop, Break, Outro, Part };
+constexpr int numSectionLabels = 7;
+juce::StringArray sectionLabelNames();     // "INTRO", "VERSE", ...
+
+struct Section
+{
+    double start = 0.0, end = 0.0;   // beats from clip start
+    SectionLabel label = SectionLabel::Part;
+    float energyDb = -100.0f;        // loudness (RMS, dB)
+    float density = 0.0f;            // drum hits per bar
+};
+
+/** What a transition from one section to the next most likely is (by the energy change). */
+TransitionKind suggestTransitionKind (const Section& from, const Section& to);
+
 struct DrumAnalysis
 {
     DrumHits snare, bass, hats;
     bool fromDrumStem = false;
     KeyInfo key;                 // always from the music (AUDIO 1)
+    std::vector<Section> sections;   // always from the music (AUDIO 1)
 };
 using AnalysisPtr = std::shared_ptr<const DrumAnalysis>;
 
@@ -215,9 +236,6 @@ juce::StringArray playbackModeNames();
 juce::StringArray exportFormatNames();
 
 //==============================================================================
-/** TRANSITIONS: what a transition does to the song's energy. */
-enum class TransitionKind : int { Up = 0, Down, Switch };
-constexpr int numTransitionKinds = 3;
 juce::StringArray transitionKindNames();     // "UP (BUILD INTO)", ...
 juce::String transitionKindShort (TransitionKind);   // "UP"
 

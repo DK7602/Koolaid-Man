@@ -3,6 +3,7 @@
 #include "MoveProcessors.h"
 #include "Mastering.h"
 #include "KeyDetector.h"
+#include "SectionDetector.h"
 
 namespace km
 {
@@ -686,7 +687,11 @@ void RenderThread::run()
                                                                       job->beatsPerBar(), job->sensSnare, job->sens808, job->sensHats));
                     a->fromDrumStem = job->drums != nullptr;
                     if (job->music != nullptr)
+                    {
                         a->key = detectKey (job->music->audio, job->music->sampleRate);   // key always from the music
+                        a->sections = detectSections (job->music->audio, job->music->sampleRate, job->samplesPerBeat (job->music->sampleRate),
+                                                      job->beatsPerBar(), a.get());
+                    }
                 }
                 analysis = a;
                 const juce::ScopedLock sl (lock);

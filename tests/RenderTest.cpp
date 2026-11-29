@@ -17,6 +17,7 @@
 #include "MoveProcessors.h"
 #include "KeyDetector.h"
 #include "LiveEngine.h"
+#include "SectionDetector.h"
 
 using namespace km;
 
@@ -211,6 +212,24 @@ int main (int argc, char** argv)
     model.bpm = bpm;
     model.zoneStart = 16.0;
     model.zoneEnd = 28.0;   // drop at bar 8 so there is audio after it (pre-verse)
+
+    // KM_SECTIONS=<file> KM_BPM=<bpm>: print the section map of a real song
+    if (auto* f = std::getenv ("KM_SECTIONS"))
+    {
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (juce::File (f)));
+        if (rd == nullptr) { std::cout << "can't read " << f << "\n"; return 1; }
+        juce::AudioBuffer<float> a (2, (int) rd->lengthInSamples);
+        rd->read (&a, 0, a.getNumSamples(), 0, true, true);
+        const double tempo = std::getenv ("KM_BPM") != nullptr ? std::atof (std::getenv ("KM_BPM")) : 120.0;
+        const double spbS = rd->sampleRate * 60.0 / tempo;
+        auto an = analyseDrums (a, rd->sampleRate, spbS, 4.0, 0.55f, 0.55f, 0.55f);
+        for (auto& sct : detectSections (a, rd->sampleRate, spbS, 4.0, &an))
+            std::cout << "bar " << juce::String (sct.start / 4.0 + 1.0, 2) << " - " << juce::String (sct.end / 4.0 + 1.0, 2) << "  "
+                      << sectionLabelNames()[(int) sct.label] << "  " << juce::String (sct.energyDb, 1) << " dB, " << juce::String (sct.density, 1) << " hits/bar\n";
+        return 0;
+    }
 
     // KM_HASH=1: print a fingerprint of many renders (to prove a refactor changes nothing)
     if (std::getenv ("KM_HASH") != nullptr)
@@ -1338,6 +1357,104 @@ int main (int argc, char** argv)
                       << zs2 << "," << ze2 << "," << in2 << ")\n";
             if (! (ok1 && ok2 && ok3)) { std::cout << "FAIL: fitTransition\n"; ++failures; }
         }
+    }
+
+    // ---- SECTION MAP: a synthetic song with known parts
+    {
+        const double spbS = sr * 60.0 / bpm, bar = 4.0 * spbS;
+        struct Part { int bars; int kind; };   // 0 intro pad, 1 verse, 2 build, 3 drop, 4 break, 5 outro
+        const std::vector<Part> parts { { 8, 0 }, { 8, 1 }, { 4, 2 }, { 8, 3 }, { 4, 4 }, { 8, 3 }, { 4, 5 } };
+        int totalBars = 0;
+        for (auto& p : parts) totalBars += p.bars;
+        juce::AudioBuffer<float> song (2, (int) (totalBars * bar));
+        song.clear();
+        const auto drumsLoop = makeBeat (sr, bpm, 1, false);   // one bar of drums
+        const auto snare = synthSnare (sr);
+        const auto hat = synthHat (sr, false);
+        juce::Random rng (7);
+        int barIndex = 0;
+        for (auto& p : parts)
+        {
+            for (int k = 0; k < p.bars; ++k, ++barIndex)
+            {
+                const int b0 = (int) (barIndex * bar), len = (int) bar;
+                const double prog = (k + 0.5) / p.bars;
+                for (int i = 0; i < len && b0 + i < song.getNumSamples(); ++i)
+                {
+                    const double t = (b0 + i) / sr, two = juce::MathConstants<double>::twoPi;
+                    // chords: intro/verse/drop on Am, the break on F
+                    const double root = p.kind == 4 ? 174.61 : 220.0;
+                    double pad = std::sin (two * root * t) + std::sin (two * root * 1.2 * t) + std::sin (two * root * 1.5 * t);
+                    double l = 0.0;
+                    switch (p.kind)
+                    {
+                        case 0: l = 0.03 * pad; break;
+                        case 1: l = 0.05 * pad + 0.55 * drumsLoop.getSample (0, i % drumsLoop.getNumSamples()); break;
+                        case 2:   // a build: the kick drops out, hats and a noise riser climb
+                        {
+                            const int hatPos = i % (int) (spbS / 2);
+                            l = 0.05 * pad + (hatPos < hat.getNumSamples() ? 0.35 * hat.getSample (0, hatPos) : 0.0)
+                              + (0.03 + 0.2 * prog) * (rng.nextFloat() * 2.0f - 1.0f);
+                            break;
+                        }
+                        case 3:
+                        {
+                            const double saw = 2.0 * std::fmod (440.0 * t, 1.0) - 1.0;
+                            l = 0.06 * pad + 0.9 * drumsLoop.getSample (0, i % drumsLoop.getNumSamples())
+                              + 0.25 * std::sin (two * 55.0 * t) + 0.06 * saw;
+                            break;
+                        }
+                        case 4: l = 0.035 * pad; break;
+                        case 5: l = 0.03 * pad * (1.0 - 0.7 * (double) i / len); break;
+                        default: break;
+                    }
+                    song.setSample (0, b0 + i, (float) l);
+                    song.setSample (1, b0 + i, (float) l);
+                }
+                if (p.kind == 2)   // snare roll speeding up through the build
+                {
+                    const int hits = 4 << juce::jmin (2, k);
+                    for (int h = 0; h < hits; ++h)
+                    {
+                        const int pos = b0 + (int) (h * bar / hits);
+                        for (int ch = 0; ch < 2; ++ch)
+                            for (int i = 0; i < snare.getNumSamples() && pos + i < song.getNumSamples(); ++i)
+                                song.addSample (ch, pos + i, snare.getSample (ch, i) * 0.3f);
+                    }
+                }
+            }
+        }
+        auto an = analyseDrums (song, sr, spbS, 4.0, 0.55f, 0.55f, 0.55f);
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        const auto secs = detectSections (song, sr, spbS, 4.0, &an);
+        const auto ms = juce::Time::getMillisecondCounterHiRes() - t0;
+        juce::String got, labels;
+        for (auto& sct : secs)
+        {
+            got << (int) std::round (sct.start / 4.0) << " ";
+            labels << sectionLabelNames()[(int) sct.label] << " ";
+        }
+        std::cout << "section map (" << juce::String (ms, 0) << " ms): bars " << got << "| " << labels << "\n";
+        const std::vector<int> want { 0, 8, 16, 20, 28, 32, 40 };
+        const std::vector<SectionLabel> wantLabels { SectionLabel::Intro, SectionLabel::Verse, SectionLabel::Build, SectionLabel::Drop,
+                                                     SectionLabel::Break, SectionLabel::Drop, SectionLabel::Outro };
+        bool ok = secs.size() == want.size();
+        for (size_t i = 0; ok && i < secs.size(); ++i)
+            ok = (int) std::round (secs[i].start / 4.0) == want[i] && secs[i].label == wantLabels[i];
+        if (! ok) { std::cout << "FAIL: section map (want bars 0 8 16 20 28 32 40 | INTRO VERSE BUILD DROP BREAK DROP OUTRO)\n"; ++failures; }
+        // suggested transitions follow the energy
+        if (ok && (suggestTransitionKind (secs[2], secs[3]) != TransitionKind::Up || suggestTransitionKind (secs[3], secs[4]) != TransitionKind::Down))
+        { std::cout << "FAIL: suggested transition kinds\n"; ++failures; }
+        // the same song without the drum analysis still finds the parts
+        const auto secs2 = detectSections (song, sr, spbS, 4.0, nullptr);
+        juce::String got2;
+        for (auto& sct : secs2) got2 << (int) std::round (sct.start / 4.0) << " ";
+        std::cout << "  without drum hits: bars " << got2 << "\n";
+        if (secs2.size() < 6) { std::cout << "FAIL: section map without drums\n"; ++failures; }
+        // tiny clips: one part
+        juce::AudioBuffer<float> tiny (2, (int) (2 * bar));
+        tiny.clear();
+        if (detectSections (tiny, sr, spbS, 4.0, nullptr).size() != 1) { std::cout << "FAIL: section map of a 2-bar clip\n"; ++failures; }
     }
 
     // ---- lengths in seconds: the same length whatever the tempo

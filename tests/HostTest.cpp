@@ -1067,6 +1067,29 @@ public:
                 check (ok, "the reloaded project renders exactly the saved song");
             }
 
+            // the section map: corrections are kept with the project; a transition from a section line
+            {
+                std::vector<km::Section> secs (3);
+                secs[0].start = 0.0;  secs[0].label = km::SectionLabel::Intro;
+                secs[1].start = 18.0; secs[1].label = km::SectionLabel::Build; secs[1].energyDb = -20.0f;
+                secs[2].start = 24.0; secs[2].label = km::SectionLabel::Drop;  secs[2].energyDb = -10.0f;
+                q.setSections (secs);
+                check (q.areSectionsEdited() && q.getSections().size() == 3 && q.getSections()[1].end == 24.0,
+                       "section map corrections are kept (and joined up)");
+                juce::MemoryBlock smb;
+                q.getStateInformation (smb);
+                KoolaidProcessor q3;
+                q3.setRateAndBufferSizeDetails (sr, 512);
+                q3.prepareToPlay (sr, 512);
+                q3.setStateInformation (smb.getData(), (int) smb.getSize());
+                const auto back = q3.getSections();
+                check (q3.areSectionsEdited() && back.size() == 3 && back[2].label == km::SectionLabel::Drop && back[1].start == 18.0,
+                       "corrected section map saved with the project");
+                q.resetSections();
+                waitForRender (q);
+                check (! q.areSectionsEdited(), "section map reset to what the audio says (" + juce::String ((int) q.getSections().size()) + " parts)");
+            }
+
             // removing the edited transition selects the other one
             q.removeTransition (q.getActiveTransitionId());
             check (q.getTransitions().size() == 1 && q.getActiveTransitionId() == down, "removed the drop; the Down transition is now edited");

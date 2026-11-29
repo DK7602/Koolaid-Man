@@ -87,6 +87,7 @@ set(KOOLAID_CORE_SOURCES
     src/DropRenderer.cpp
     src/Mastering.cpp
     src/KeyDetector.cpp
+    src/SectionDetector.cpp
     src/Presets.cpp
     src/LiveEngine.cpp)
 

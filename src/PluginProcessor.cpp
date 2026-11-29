@@ -4,6 +4,7 @@
 #include "DrumDetector.h"
 #include "Mastering.h"
 #include "KeyDetector.h"
+#include "SectionDetector.h"
 
 using namespace km;
 
@@ -642,6 +643,7 @@ void KoolaidProcessor::finishCapture()
         else
         {
             musicSource = s;
+            resetSections();   // new audio: find its parts again
         }
         rebuildClips();
         if (settings.activeTab != 1)
@@ -800,6 +802,7 @@ bool KoolaidProcessor::loadAudioFile (const juce::File& file, int slot, juce::St
     {
         musicSource = s;
         model.music = makeClip (musicSource);
+        resetSections();   // a new song: find its parts again
         setDefaultZone();
         playhead.store (0);
     }
@@ -888,6 +891,8 @@ juce::Array<juce::File> KoolaidProcessor::exportAudio (juce::String& error)
         auto a = std::make_shared<DrumAnalysis> (analyseDrums (srcClip->audio, srcClip->sampleRate, model.samplesPerBeat (srcClip->sampleRate),
                                                                model.beatsPerBar(), model.sensSnare, model.sens808, model.sensHats));
         a->key = detectKey (model.music->audio, model.music->sampleRate);
+        a->sections = detectSections (model.music->audio, model.music->sampleRate, model.samplesPerBeat (model.music->sampleRate),
+                                      model.beatsPerBar(), a.get());
         analysis = a;
     }
     // Reuse the render already on screen when it's up to date (no second render, no wait)
@@ -1021,6 +1026,20 @@ void KoolaidProcessor::getStateInformation (juce::MemoryBlock& destData)
     t.setProperty ("transitionId", model.transitionId, nullptr);
     t.setProperty ("kind", (int) model.kind, nullptr);
     t.setProperty ("inBeats", model.inBeats, nullptr);
+    if (sectionsEdited)
+    {
+        juce::ValueTree sc ("SECTIONS");
+        for (auto& x : userSections)
+        {
+            juce::ValueTree c ("SECTION");
+            c.setProperty ("start", x.start, nullptr);
+            c.setProperty ("end", x.end, nullptr);
+            c.setProperty ("label", (int) x.label, nullptr);
+            c.setProperty ("energy", x.energyDb, nullptr);
+            sc.appendChild (c, nullptr);
+        }
+        t.appendChild (sc, nullptr);
+    }
     if (! model.others.empty())
     {
         juce::ValueTree tr ("TRANSITIONS");
@@ -1128,6 +1147,22 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
     {
         const double in = t.getProperty ("inBeats", 0.0);
         model.inBeats = std::isfinite (in) ? juce::jlimit (0.0, 256.0, in) : 0.0;
+    }
+    userSections.clear();
+    sectionsEdited = false;
+    if (auto sc = t.getChildWithName ("SECTIONS"); sc.isValid())
+    {
+        for (auto c : sc)
+            if (c.hasType ("SECTION") && userSections.size() < 512)
+            {
+                Section x;
+                x.start = c.getProperty ("start", 0.0);
+                x.end = c.getProperty ("end", 0.0);
+                x.label = (SectionLabel) juce::jlimit (0, numSectionLabels - 1, (int) c.getProperty ("label", (int) SectionLabel::Part));
+                x.energyDb = (float) c.getProperty ("energy", -100.0f);
+                if (std::isfinite (x.start) && std::isfinite (x.end)) userSections.push_back (x);
+            }
+        sectionsEdited = ! userSections.empty();
     }
     model.others.clear();
     if (auto tr = t.getChildWithName ("TRANSITIONS"); tr.isValid())
@@ -1483,6 +1518,48 @@ void KoolaidProcessor::setTransitionKind (TransitionKind k, bool withStack)
         model.inBeats = defaultInBeats (k, bpb);
     }
     modelChanged (true);
+}
+
+std::vector<Section> KoolaidProcessor::getSections() const
+{
+    if (sectionsEdited && ! userSections.empty())
+        return userSections;
+    if (auto a = getAnalysis(); a != nullptr && currentResult != nullptr && currentResult->source == model.music)
+        return a->sections;
+    return {};
+}
+
+void KoolaidProcessor::setSections (std::vector<Section> s)
+{
+    const double clipBeats = model.clipLengthBeats();
+    std::sort (s.begin(), s.end(), [] (const Section& a, const Section& b) { return a.start < b.start; });
+    // contiguous, inside the clip, at least a beat long
+    std::vector<Section> clean;
+    for (auto& x : s)
+    {
+        if (! std::isfinite (x.start) || ! std::isfinite (x.end)) continue;
+        x.start = juce::jlimit (0.0, clipBeats, x.start);
+        if (! clean.empty() && x.start - clean.back().start < 1.0) continue;
+        clean.push_back (x);
+    }
+    for (size_t i = 0; i < clean.size(); ++i)
+        clean[i].end = i + 1 < clean.size() ? clean[i + 1].start : clipBeats;
+    if (! clean.empty()) clean.front().start = 0.0;
+    userSections = clean;
+    sectionsEdited = ! clean.empty();
+}
+
+void KoolaidProcessor::resetSections()
+{
+    userSections.clear();
+    sectionsEdited = false;
+}
+
+int KoolaidProcessor::addTransitionAtSection (int i)
+{
+    const auto secs = getSections();
+    if (i <= 0 || i >= (int) secs.size()) return 0;
+    return addTransition (secs[(size_t) i].start, suggestTransitionKind (secs[(size_t) i - 1], secs[(size_t) i]));
 }
 
 //==============================================================================
