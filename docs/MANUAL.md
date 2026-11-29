@@ -278,7 +278,7 @@ Click **TRANSITIONS** next to TIMELINE. You see the whole song:
   - **< / >**: step through the transitions.
   - **KIND**: UP, DOWN or SWITCH. *Start over with its moves* also loads that kind's starting moves.
   - **IN**: how far into the new part the IN moves reach (none, a beat, half a bar, 1, 2 or 4 bars).
-  - **TEMPLATES**: 26 ready-made transitions for trap, drill, EDM, house, pop and R&B. Templates for the kind you're on come first. A template keeps where your seam is and brings its own OUT and IN lengths.
+  - **TEMPLATES**: 51 ready-made transitions for trap, drill, hip-hop, R&B, pop, EDM, house, techno, bass, drum & bass, afrobeats, latin, lo-fi and rock (an UP, a DOWN and a SWITCH for each). Templates for the kind you're on come first. A template keeps where your seam is and brings its own OUT and IN lengths.
   - **VARIATION**: the same moves with fresh settings. Keep pressing until it's right; locked moves stay as they are.
   - **DELETE**: removes the transition you're editing (a song keeps at least one).
 

@@ -88,7 +88,7 @@ Any length (riser, tape stop, gap, tails and so on) can also be set in **seconds
 **TRANSITIONS:** not just one drop. The TRANSITIONS tab finds your song's parts (intro, verse, build,
 drop, break, outro) and lets you put a transition on any line between them: **Up** (build into),
 **Down** (break out) or **Switch** (same energy), each with an OUT part before the seam and an IN part
-after it, all rendered into one take. 26 genre templates (trap, drill, EDM, house, pop, R&B), a
+after it, all rendered into one take. 51 templates across 14 genres (trap, drill, hip-hop, R&B, pop, EDM, house, techno, bass, drum & bass, afrobeats, latin, lo-fi, rock), a
 VARIATION button, export of a single transition (or its stems), a LAUNCH pad that fires the transition
 from the next bar, and **Song B**: switch into a second song or beat, tempo- and key-matched.
 

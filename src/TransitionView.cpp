@@ -455,7 +455,7 @@ void TransitionView::mouseMove (const juce::MouseEvent& e)
                                                      "Edit the previous transition", "The transition you're editing", "Edit the next transition",
                                                      "Up (build into), Down (break out) or Switch (same energy)",
                                                      "How far into the new section the IN moves reach",
-                                                     "Ready-made transitions by genre (trap, drill, EDM, house, pop, R&B)",
+                                                     "51 ready-made transitions in 14 genres, an Up, a Down and a Switch for each",
                                                      "The same moves with fresh settings - keep pressing until it's right (locked moves stay)",
                                                      "The song's parts: find them again, or put a transition on every line",
                                                      "Delete this transition" };

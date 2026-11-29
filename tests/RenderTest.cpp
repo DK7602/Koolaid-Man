@@ -1555,6 +1555,15 @@ int main (int argc, char** argv)
             const bool ok = clean && outDiff > 0.003 && (! needsIn || t.inBars > 0) && t.description.isNotEmpty();
             if (! ok) { std::cout << "  template " << t.name << ": clean " << (int) clean << " change " << outDiff << " needsIn " << (int) needsIn << "\n"; ++tFails; }
         }
+        // every genre has an Up, a Down and a Switch
+        for (auto& genre : transitionGenres())
+        {
+            bool kinds[3] {};
+            for (auto& t : transitionTemplates()) if (t.genre == genre) kinds[(int) t.kind] = true;
+            if (! (kinds[0] && kinds[1] && kinds[2])) { std::cout << "  genre " << genre << " is missing a kind\n"; ++tFails; }
+        }
+        for (auto& t : transitionTemplates())
+            if (! transitionGenres().contains (t.genre)) { std::cout << "  template " << t.name << " has an unlisted genre\n"; ++tFails; }
         // variation: same types, locked moves untouched, something changed
         juce::Random rng (5);
         auto base = transitionTemplates().front().moves;

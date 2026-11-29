@@ -174,10 +174,10 @@ The gaps listed in Part 2 still apply. Above all, **nobody has listened yet**. T
 | Piece | What it does |
 |---|---|
 | **Transitions** | Any number per song, each with an OUT part, a seam and an IN part, and a kind (Up / Down / Switch). Each transition's render is cached, so editing one doesn't re-render the others. Undo / redo, A/B per transition, saved with the project. |
-| **Section map** | Finds the song's parts on bar lines (checkerboard novelty on a bar-by-bar similarity matrix of timbre, harmony, loudness, low end and drum hits, with a phrase prior), labels them, and suggests the kind of each transition from the energy change. Corrections are saved. |
+| **Section map** | AUTO MAP or MANUAL (draw the parts yourself). Auto finds the song's parts on bar lines (checkerboard novelty on a bar-by-bar similarity matrix of timbre, harmony, loudness, low end and drum hits, with a phrase prior), labels them, and suggests the kind of each transition from the energy change. Corrections are saved. |
 | **8 transition moves** | Downlifter, Filter Handoff, Bass Swap (zero-phase crossover), Echo Out (rings past the seam), Reverse In, Drum Fill (your own drums), Half-Time / Double-Time (Signalsmith Stretch), Stop-Time. Six existing moves can also play on the IN side. |
 | **TRANSITIONS tab** | The section strip, every transition on the song, drag handles, and a control bar (add, step, kind, IN length, templates, variation, sections, delete). |
-| **Templates / Variation** | 26 transitions across Trap, Drill, EDM, House, Pop and R&B; Variation re-rolls the settings (locked moves stay). |
+| **Templates / Variation** | 51 transitions across 14 genres (Trap, Drill, Hip-Hop, R&B, Pop, EDM, House, Techno, Bass, Drum & Bass, Afrobeats, Latin, Lo-Fi, Rock), an Up, a Down and a Switch for each; Variation re-rolls the settings (locked moves stay). |
 | **Export / LAUNCH** | Export just the edited transition (or its stems); LAUNCH plays it from the next bar line (pad, MIDI G#1 or an automatable parameter). |
 | **Song B** | Switch into a second song or beat on a seam: tempo detected and stretched (same pitch), key shift, loudness matched, cut or mixed in under the OUT part. |
 
@@ -190,7 +190,7 @@ The gaps listed in Part 2 still apply. Above all, **nobody has listened yet**. T
 | Clicks at seams | Two transitions on a smooth pad: **0 hard edges**; every IN-side move: strong at the seam, eased out, untouched after IN, no clicks |
 | New moves | All 30 variations through the existing click / DC / mono / length sweeps, plus a behaviour test each (e.g. Bass Swap removes the old low end by 19 dB and changes the rest by 0.05 dB; Half-Time keeps the pitch at 439.9 Hz while Tape Slow-Down drops it to 219.6 Hz) |
 | Section map | A synthetic song with known parts: every line and label right at 44.1, 48 and 96 kHz, with or without the drum analysis |
-| Templates | All 26 render cleanly and change their bars; Variation keeps the move types and locked moves |
+| Templates | All 51 render cleanly and change their bars; every genre has all three kinds; Variation keeps the move types and locked moves |
 | Export / LAUNCH | The transition export is exactly its bars of the render; LAUNCH waits for the bar line, plays sample-aligned, then hands back |
 | Song B | Tempo of 97 / 130 / 150 BPM beats found within 0.05 BPM at three sample rates; B lands at the song's tempo, keeps its pitch, takes a key shift (494 Hz for +2 st), comes in within 0.5 dB of the song's loudness, no clicks at the seam (cut or blend); saved / reloaded |
 | Damaged projects | 60 more, built from a project with transitions, a section map and Song B: every property set to NaN / infinity / huge / negative / text, children dropped or doubled. **2 bugs found and fixed** (below); now no crash, sane tempo and transitions, finite audio |
