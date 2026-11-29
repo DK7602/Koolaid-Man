@@ -7,6 +7,7 @@
 #include "EffectCards.h"
 #include "ManualView.h"
 #include "GridEditor.h"
+#include "TransitionView.h"
 
 class KoolaidEditor : public juce::AudioProcessorEditor,
                       public juce::FileDragAndDropTarget,
@@ -159,12 +160,15 @@ private:
 
     // waveform panel
     Btn tab1 { { 30, 322, 186, 27 } }, tab2 { { 222, 322, 219, 27 } }, tab3 { { 451, 322, 135, 27 } };
-    CodeTab timelineTab { { 594, 322, 150, 27 }, "TIMELINE" };
-    CodeTab abA { { 752, 322, 38, 27 }, "A" }, abB { { 794, 322, 38, 27 }, "B" }, abCopy { { 836, 322, 96, 27 }, "COPY TO B" };
+    CodeTab timelineTab { { 594, 322, 132, 27 }, "TIMELINE" };
+    CodeTab transitionsTab { { 732, 322, 168, 27 }, "TRANSITIONS" };
+    Box barsEraser { { 904, 320, 312, 28 }, { 906, 322, 310, 24 }, 20.0f };   // hides the art's long BARS text (A / B and the bars go on top)
+    CodeTab abA { { 906, 322, 36, 27 }, "A" }, abB { { 946, 322, 36, 27 }, "B" }, abCopy { { 986, 322, 92, 27 }, "COPY TO B" };
     ArrowButton undoBtn { { 362, 590, 32, 24 }, false }, redoBtn { { 398, 590, 32, 24 }, true };
-    Box barsBox { { 930, 320, 268, 28 }, { 940, 322, 252, 24 }, 20.0f };
+    Box barsBox { { 1082, 320, 134, 28 }, { 1082, 322, 132, 24 }, 18.0f };
     Btn zoomIn { { 1220, 321, 38, 28 } }, zoomOut { { 1269, 321, 36, 28 } }, zoomFit { { 1317, 321, 41, 28 } }, captureBtn { { 1370, 321, 44, 28 } };
     WaveformView waveform { proc };
+    TransitionView transitionView { proc };
     Btn playBtn { { 30, 524, 70, 38 } }, stopBtn { { 111, 524, 53, 38 } }, loopBtn { { 173, 524, 53, 38 } },
         prevBtn { { 236, 524, 53, 38 } }, nextBtn { { 297, 524, 53, 38 } };
     Box playbackBox { { 478, 529, 228, 33 }, { 482, 533, 198, 25 }, 20.0f, juce::Justification::centredLeft };

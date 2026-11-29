@@ -116,6 +116,20 @@ public:
                 editor.showCardPage (4);
                 proc->setLivePad (2, true);   // one pad held, for the lights
             }
+            if (args.contains ("transwave"))
+            {
+                // the music tab with two transitions: the Down one selected (its IN part shows)
+                proc->addTransition (8.0, km::TransitionKind::Down);
+                editor.showTab (0);
+                editor.refreshForSnapshot();
+            }
+            if (args.contains ("transitions"))
+            {
+                // a song with a Down transition at bar 3 and the drop, on the TRANSITIONS tab
+                proc->addTransition (8.0, km::TransitionKind::Down);
+                editor.showTab (4);
+                editor.refreshForSnapshot();
+            }
             if (args.contains ("page4"))
             {
                 auto& mv = proc->getModel().moves;

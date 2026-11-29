@@ -100,7 +100,8 @@ target_sources(KoolaidMan PRIVATE
     src/MoveStackView.cpp
     src/EffectCards.cpp
     src/ManualView.cpp
-    src/GridEditor.cpp)
+    src/GridEditor.cpp
+    src/TransitionView.cpp)
 
 target_include_directories(KoolaidMan PRIVATE src)
 
@@ -148,7 +149,8 @@ if(KOOLAID_BUILD_TESTS)
         src/MoveStackView.cpp
         src/EffectCards.cpp
         src/ManualView.cpp
-        src/GridEditor.cpp)
+        src/GridEditor.cpp
+        src/TransitionView.cpp)
 
     foreach(tool KoolaidSnapshot KoolaidHostTest)
         juce_add_gui_app(${tool} PRODUCT_NAME "${tool}")

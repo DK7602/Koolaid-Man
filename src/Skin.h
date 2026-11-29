@@ -170,6 +170,8 @@ public:
     /** Keep white-on-dark text whatever the theme (for boxes inside the coloured cards). */
     void setFixedDarkStyle() { colour = juce::Colour (0xfff7f3ff); customColour = true; fixedDark = true; repaint(); }
     void setFont (juce::Font f) { font = f; repaint(); }
+    /** Don't paint the artwork patch behind the text (something else already cleared it). */
+    void setNoErase() { erasing = false; repaint(); }
     const juce::String& getText() const { return text; }
 
     std::function<void()> onClick;
@@ -195,7 +197,7 @@ private:
     juce::Font font;
     juce::Justification justification;
     juce::Colour colour;
-    bool customColour = false, fixedDark = false;
+    bool customColour = false, fixedDark = false, erasing = true;
     float lastDragY = 0.0f;
     bool dragged = false;
 };

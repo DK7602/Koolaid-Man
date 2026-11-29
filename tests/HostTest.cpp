@@ -1119,6 +1119,13 @@ public:
                    "theme switch repaints the panels (" + juce::String (px (dark, 300, 300), 2) + " -> " + juce::String (px (light, 300, 300), 2) + ")");
             // the header art is the same in both themes
             check (std::abs (px (dark, 120, 60) - px (light, 120, 60)) < 0.05f, "header art unchanged by the theme");
+            // the TRANSITIONS tab paints in both themes
+            ed->showTab (4);
+            auto tl = ed->snapshot (0.5f);
+            skin::Skin::get().setTheme (skin::Theme::dark);
+            auto td = ed->snapshot (0.5f);
+            check (tl.isValid() && td.isValid() && p.getSettings().activeTab == 4, "TRANSITIONS tab painted (light and dark)");
+            ed->showTab (0);
             skin::Skin::get().setTheme (before);
             ed.reset();
         }

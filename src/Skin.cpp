@@ -442,12 +442,13 @@ SkinValueBox::SkinValueBox (juce::Rectangle<int> b, juce::Rectangle<int> eraseAr
 
 void SkinValueBox::paint (juce::Graphics& g)
 {
-    if (patchVersion != Skin::get().version())
+    if (erasing && patchVersion != Skin::get().version())
     {
         patch = Skin::get().makePatch (eraseDesign);
         patchVersion = Skin::get().version();
     }
-    g.drawImageAt (patch, erase.getX(), erase.getY());
+    if (erasing)
+        g.drawImageAt (patch, erase.getX(), erase.getY());
     const bool light = Skin::get().getTheme() == Theme::light && ! fixedDark;
     if ((onClick || onDrag) && isMouseOver (true))
     {

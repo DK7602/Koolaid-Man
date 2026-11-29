@@ -1,0 +1,78 @@
+#pragma once
+
+#include "Skin.h"
+#include "PluginProcessor.h"
+
+/** TRANSITIONS tab: the whole song with its section map and every transition on it.
+
+    - Section strip (top): the song's parts. Click a line between two parts to put a
+      transition there (the kind the energy change suggests is first), drag a line to move
+      it, click a part to rename it or split it.
+    - The song (middle): each transition's OUT part (pink), seam (white line) and IN part
+      (cyan). Click one to edit it; drag the edges of the one you're editing.
+    - Control bar (bottom): add / step through / change / delete transitions. */
+class TransitionView : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit TransitionView (KoolaidProcessor&);
+
+    void refresh();                           // the model / result changed
+    std::function<void()> onEdited;           // the edited transition changed (re-render, mark the preset)
+    std::function<void()> onSongChanged;      // transitions added / removed / selected: refresh everything
+
+    void paint (juce::Graphics&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+
+    /** Where the controls are (for tests and the snapshot tool). */
+    enum Control { addBtn = 0, prevBtn, infoBox, nextBtn, kindBox, inBox, sectionsBtn, deleteBtn, numControls };
+    juce::Rectangle<float> controlBounds (Control c) const { return controls[(size_t) c]; }
+
+private:
+    juce::Rectangle<float> displayArea() const;
+    juce::Rectangle<float> stripArea() const;
+    juce::Rectangle<float> songArea() const;
+    float beatToX (double beat) const;
+    double xToBeat (float x) const;
+    double totalBeats() const;
+    double snap (double beat) const;
+    void layoutControls();
+
+    struct Hit
+    {
+        enum Kind { none, control, sectionLine, section, transition, outStart, seam, inEnd, empty } kind = none;
+        int index = -1;   // control / section line / section / transition id
+    };
+    Hit hitTest (juce::Point<float>) const;
+
+    void clickControl (Control);
+    void showLineMenu (int line);
+    void showSectionMenu (int section, double atBeat);
+    void showEmptyMenu (double atBeat);
+    void showKindMenu();
+    void showInMenu();
+    void showSectionsMenu();
+    void showAddMenu();
+    void stepTransition (int delta);
+    void addAt (double seamBeat, km::TransitionKind);
+    void songChanged();
+
+    void rebuildPeaks();
+
+    KoolaidProcessor& proc;
+    std::vector<km::Section> sections;
+    std::vector<km::Transition> transitions;
+    std::array<juce::Rectangle<float>, numControls> controls;
+    std::vector<float> peakLo, peakHi;
+    const void* peaksFor = nullptr;
+    int peaksVersion = -1, peaksWidth = 0;
+
+    Hit hover, drag;
+    double dragOrigin = 0.0;
+    bool dragged = false;
+    juce::Image topStrip, bottomStrip;
+    int stripVersion = -1;
+};

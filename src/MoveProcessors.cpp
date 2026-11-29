@@ -1878,74 +1878,54 @@ namespace
         return out;
     }
 
-    /** Time stretch without changing pitch (WSOLA: overlap-add of short windows, each placed
-        where it lines up best with the previous one). ratio > 1 makes it longer. */
+    /** Studio-quality time stretch without changing pitch (Signalsmith Stretch, spectral).
+        ratio > 1 makes it longer. Latency is compensated (output sample-aligned with the input). */
     Buffer timeStretch (const Buffer& in, double sr, double ratio)
     {
-        const int n = in.getNumSamples(), nc = in.getNumChannels();
+        const int n = in.getNumSamples(), numCh = in.getNumChannels();
         const int outN = juce::jmax (1, (int) std::llround (n * ratio));
-        Buffer out (nc, outN);
+        Buffer result (numCh, outN);
+        result.clear();
+        if (n < 256 || ratio <= 0.0) return result;
+        signalsmith::stretch::SignalsmithStretch<float> st;
+        st.presetDefault (numCh, (float) sr);
+        const int inLat = st.inputLatency(), outLat = st.outputLatency();
+
+        // mirror the input past its end (as in pitchShiftHQ) so the last window never sees silence
+        const int pad = inLat + (int) std::ceil (outLat / ratio) + 512;
+        Buffer src (numCh, n + pad), out (numCh, outN + outLat);
         out.clear();
-        if (n < 256) return out;
-        const int N = juce::jlimit (256, 4096, (int) (0.040 * sr)) & ~1;   // 40 ms windows
-        const int Hs = N / 2;                                               // 50 % overlap
-        const int tol = N / 4;                                              // search +-10 ms
-        std::vector<float> win ((size_t) N);
-        for (int i = 0; i < N; ++i) win[(size_t) i] = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) i / (float) N);
-        // a mono guide for the alignment
-        std::vector<float> mono ((size_t) n);
-        for (int i = 0; i < n; ++i)
+        for (int ch = 0; ch < numCh; ++ch)
         {
-            float v = 0.0f;
-            for (int ch = 0; ch < nc; ++ch) v += in.getSample (ch, i);
-            mono[(size_t) i] = v;
+            src.copyFrom (ch, 0, in, ch, 0, n);
+            auto* d = src.getWritePointer (ch);
+            for (int k = 0; k < pad; ++k) d[n + k] = d[juce::jmax (0, n - 1 - (k % n))];
         }
-        auto at = [&] (int i) { return i >= 0 && i < n ? mono[(size_t) i] : 0.0f; };
-        std::vector<float> norm ((size_t) outN, 0.0f);
-        int prevIn = 0;
-        // windows start half a window before the output (and run past its end), so every
-        // output sample is covered by two overlapping windows: no fades at either end
-        for (int k = -1; k * Hs < outN; ++k)
+        std::vector<float*> ip ((size_t) numCh), op ((size_t) numCh);
+        auto point = [numCh] (Buffer& buf, int offset, std::vector<float*>& v)
         {
-            const int outPos = k * Hs;
-            const int nominal = (int) std::llround (outPos / ratio);
-            int best = nominal;
-            if (k > -1)
-            {
-                // the natural continuation of the previous window, and the candidate most like it
-                const int natural = prevIn + Hs;
-                double bestScore = -1.0e300;
-                for (int d = -tol; d <= tol; d += 2)
-                {
-                    const int cand = nominal + d;
-                    if (cand < -N || cand >= n) continue;
-                    double sc = 0.0;
-                    for (int i = 0; i < N; i += 4) sc += (double) at (natural + i) * at (cand + i);
-                    if (sc > bestScore) { bestScore = sc; best = cand; }
-                }
-            }
-            prevIn = best;
-            for (int ch = 0; ch < nc; ++ch)
-            {
-                const float* x = in.getReadPointer (ch);
-                float* y = out.getWritePointer (ch);
-                for (int i = juce::jmax (0, -outPos); i < N && outPos + i < outN; ++i)
-                {
-                    // past the ends of the input: mirror it (so the edges don't fade)
-                    int src = best + i;
-                    if (src < 0) src = juce::jmin (n - 1, -src);
-                    if (src >= n) src = juce::jmax (0, 2 * (n - 1) - src);
-                    y[outPos + i] += x[src] * win[(size_t) i];
-                }
-            }
-            for (int i = juce::jmax (0, -outPos); i < N && outPos + i < outN; ++i) norm[(size_t) (outPos + i)] += win[(size_t) i];
-        }
-        for (int ch = 0; ch < nc; ++ch)
+            for (int ch = 0; ch < numCh; ++ch) v[(size_t) ch] = buf.getWritePointer (ch) + offset;
+        };
+        point (src, 0, ip);
+        st.seek (ip.data(), inLat, 1.0 / ratio);
+
+        const int block = 256;
+        int inPos = inLat, outPos = 0;
+        while (outPos < outN + outLat)
         {
-            float* y = out.getWritePointer (ch);
-            for (int i = 0; i < outN; ++i) y[i] /= juce::jmax (0.25f, norm[(size_t) i]);
+            const int len = juce::jmin (block, outN + outLat - outPos);
+            // the input needed to reach this point of the output (rounded, never drifting)
+            const int inEnd = juce::jmin (n + pad, inLat + (int) std::llround ((outPos + len) / ratio));
+            const int inLen = juce::jmax (0, inEnd - inPos);
+            point (src, inPos, ip);
+            point (out, outPos, op);
+            st.process (ip.data(), inLen, op.data(), len);
+            inPos += inLen;
+            outPos += len;
         }
-        return out;
+        for (int ch = 0; ch < numCh; ++ch)
+            result.copyFrom (ch, 0, out, ch, outLat, outN);
+        return result;
     }
 
     /** Smooth gain step (raised cosine) between 'from' and 'to' over [start, start + len). */

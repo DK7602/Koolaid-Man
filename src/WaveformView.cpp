@@ -347,6 +347,40 @@ void WaveformView::paint (juce::Graphics& g)
         }
     }
 
+    // the song's other transitions (dimmed) and this transition's IN part (after the seam)
+    if (tab != 1 && ! isTimeline())
+    {
+        const float h = (float) getHeight() - zoneTop - 3.0f;
+        for (auto& t : proc.getTransitions())
+        {
+            if (t.id == m.transitionId) continue;
+            const float x0 = beatToX (t.zoneStart), x1 = beatToX (t.zoneEnd), x2 = beatToX (t.endBeats());
+            g.setColour (col::hotPink.withAlpha (0.12f));
+            g.fillRect (juce::Rectangle<float> (x0, zoneTop, x1 - x0, h));
+            g.setColour (col::cyan.withAlpha (0.08f));
+            g.fillRect (juce::Rectangle<float> (x1, zoneTop, x2 - x1, h));
+            g.setColour (col::hotPink.withAlpha (0.45f));
+            g.drawRect (juce::Rectangle<float> (x0, zoneTop, juce::jmax (x1, x2) - x0, h), 1.0f);
+            g.setColour (juce::Colours::white.withAlpha (0.5f));
+            g.fillRect (x1 - 0.5f, zoneTop, 1.0f, h);
+            if (x1 - x0 > 60.0f)
+                drawShadowText (g, km::transitionKindShort (t.kind), { x0 + 4.0f, zoneTop + 2.0f, x1 - x0 - 8.0f, 16.0f }, Skin::get().bold (14.0f),
+                                juce::Justification::centredLeft, col::textDim);
+        }
+        if (m.inBeats > 0.0)
+        {
+            const float x1 = beatToX (m.zoneEnd), x2 = beatToX (m.zoneEnd + m.inBeats);
+            juce::ColourGradient ig (col::cyan.withAlpha (0.32f), x1, 0, col::cyan.withAlpha (0.06f), x2, 0, false);
+            g.setGradientFill (ig);
+            g.fillRect (juce::Rectangle<float> (x1, zoneTop, x2 - x1, h));
+            g.setColour (col::cyan.withAlpha (0.8f));
+            g.drawRect (juce::Rectangle<float> (x1, zoneTop, x2 - x1, h), 1.5f);
+            if (x2 - x1 > 30.0f)
+                drawShadowText (g, "IN", { x1 + 6.0f, zoneTop + 2.0f, 40.0f, 18.0f }, Skin::get().heavyItalic (17.0f),
+                                juce::Justification::centredLeft, col::cyan);
+        }
+    }
+
     // zone frame, handles and tab
     {
         g.setColour (col::hotPink.withAlpha (0.35f));
@@ -369,7 +403,12 @@ void WaveformView::paint (juce::Graphics& g)
         handle (zx1, false, hover == Hit::rightEdge || dragMode == Hit::rightEdge);
 
         // "PRE-DROP (BUILD ZONE)" tab
-        const juce::String label = zone.getWidth() > 300 ? "PRE-DROP (BUILD ZONE)" : (zone.getWidth() > 120 ? "BUILD ZONE" : "");
+        juce::String label;
+        if (m.kind == km::TransitionKind::Up)
+            label = zone.getWidth() > 300 ? "PRE-DROP (BUILD ZONE)" : (zone.getWidth() > 120 ? "BUILD ZONE" : "");
+        else
+            label = zone.getWidth() > 300 ? (m.kind == km::TransitionKind::Down ? "OUT (BREAK DOWN)" : "OUT (SWITCH)")
+                                          : (zone.getWidth() > 90 ? "OUT" : "");
         if (label.isNotEmpty())
         {
             const auto f = Skin::get().heavyItalic (21.0f);

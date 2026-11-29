@@ -138,9 +138,9 @@ KoolaidEditor::KoolaidEditor (KoolaidProcessor& p) : AudioProcessorEditor (p), p
 
     for (auto* c : std::initializer_list<juce::Component*> {
              &step1, &step2, &step3, &step4, &presetPrev, &presetNext, &presetName, &saveBtn, &saveAsBtn, &browseBtn,
-             &tempoBox, &syncBtn, &timeSigBox, &gearBtn, &tab1, &tab2, &tab3, &timelineTab, &abA, &abB, &abCopy,
+             &tempoBox, &syncBtn, &timeSigBox, &gearBtn, &tab1, &tab2, &tab3, &timelineTab, &transitionsTab, &barsEraser, &abA, &abB, &abCopy,
              &undoBtn, &redoBtn, &barsBox, &zoomIn, &zoomOut, &zoomFit,
-             &captureBtn, &waveform, &playBtn, &stopBtn, &loopBtn, &prevBtn, &nextBtn, &playbackBox, &lengthBox, &dropAtBox,
+             &captureBtn, &waveform, &transitionView, &playBtn, &stopBtn, &loopBtn, &prevBtn, &nextBtn, &playbackBox, &lengthBox, &dropAtBox,
              &syncSessionBtn, &stack, &addMoveBtn, &duplicateBtn, &deleteBtn, &analyzeBtn, &rollBtn, &instantBtn,
              &previewBtn, &exportBtn, &exportRangeBox, &formatBox })
         root.addAndMakeVisible (c);
@@ -262,6 +262,21 @@ KoolaidEditor::KoolaidEditor (KoolaidProcessor& p) : AudioProcessorEditor (p), p
     tab2.onClick = [this] { if (proc.getSettings().activeTab == 1 && proc.getModel().drums == nullptr) chooseFile (1); setTab (1); };
     tab3.onClick = [this] { setTab (2); };
     timelineTab.onClick = [this] { setTab (3); };
+    transitionsTab.onClick = [this] { setTab (4); };
+    transitionsTab.setTooltip ("TRANSITIONS: the whole song, its parts and every transition in it - add one on any line between two parts");
+    barsEraser.setInterceptsMouseClicks (false, false);
+    barsBox.setNoErase();
+    transitionView.onEdited = [this]
+    {
+        edited();
+        lengthBox.setText (km::formatLength (proc.getModel().zoneEnd - proc.getModel().zoneStart, proc.getModel().beatsPerBar()));
+        dropAtBox.setText (km::formatBarPosition (proc.getModel().zoneEnd, proc.getModel()));
+    };
+    transitionView.onSongChanged = [this]
+    {
+        if (! proc.getModel().moves.empty()) stack.select (proc.getModel().moves.front().uid);
+        refreshAll();
+    };
     for (auto* t : { &abA, &abB, &abCopy }) t->icon = false;
     abA.setTooltip ("A/B: version A of your drop");
     abB.setTooltip ("A/B: version B of your drop - flip between them while listening");
@@ -538,10 +553,13 @@ void KoolaidEditor::timerCallback()
 {
     waveform.tick();
 
+    if (transitionView.isVisible() && (proc.isPlaying() || proc.isSyncPlayheadActive()))
+        transitionView.repaint();
     if (proc.getResultVersion() != lastResultVersion)
     {
         lastResultVersion = proc.getResultVersion();
         waveform.refresh();
+        transitionView.refresh();
         refreshDetection();
         if (cards) cards->refresh();
     }
@@ -658,6 +676,7 @@ void KoolaidEditor::refreshAll()
     tab2.setGlow (s.activeTab == 1 ? col::lavender : juce::Colours::transparentBlack);
     tab3.setGlow (s.activeTab == 2 ? col::hotPink : juce::Colours::transparentBlack);
     timelineTab.setActive (s.activeTab == 3);
+    transitionsTab.setActive (s.activeTab == 4);
     abA.setActive (proc.getABSlot() == 0);
     abB.setActive (proc.getABSlot() == 1);
     abCopy.text = proc.getABSlot() == 0 ? "COPY TO B" : "COPY TO A";
@@ -670,14 +689,15 @@ void KoolaidEditor::refreshAll()
     if (proc.hasMusic())
     {
         const double total = m.clipLengthBeats();
-        barsBox.setText ("BARS: " + km::formatBarPosition (0.0, m) + juce::String (juce::CharPointer_UTF8 (" \xe2\x80\x93 "))
-                         + km::formatBarPosition (total, m) + "  (" + km::formatLength (total, m.beatsPerBar()) + ")");
+        barsBox.setText (km::formatBarPosition (0.0, m, false) + juce::String (juce::CharPointer_UTF8 ("\xe2\x80\x93"))
+                         + km::formatBarPosition (total, m, false) + " (" + km::formatLength (total, m.beatsPerBar()) + ")");
         lengthBox.setText (km::formatLength (m.zoneEnd - m.zoneStart, m.beatsPerBar()));
         dropAtBox.setText (km::formatBarPosition (m.zoneEnd, m));
     }
     else
     {
         barsBox.setText ("BARS: --");
+        barsBox.setTooltip ("Where this audio sits in your project - click to change the start bar");
         lengthBox.setText ("--");
         dropAtBox.setText ("--");
     }
@@ -690,6 +710,7 @@ void KoolaidEditor::refreshAll()
     stack.refresh();
     if (cards) cards->refresh();
     waveform.refresh();
+    transitionView.refresh();
     refreshTransport();
     refreshDetection();
 }
@@ -1090,7 +1111,9 @@ void KoolaidEditor::loadFile (const juce::File& f, int slot)
 void KoolaidEditor::setTab (int t)
 {
     proc.getSettings().activeTab = t;
-    waveform.setTab (t);
+    waveform.setTab (t == 4 ? 0 : t);
+    waveform.setVisible (t != 4);
+    transitionView.setVisible (t == 4);
     refreshAll();
 }
 
