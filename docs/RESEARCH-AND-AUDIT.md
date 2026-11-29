@@ -165,6 +165,57 @@ The gaps listed in Part 2 still apply. Above all, **nobody has listened yet**. T
 
 ---
 
+## Part 5: The transition builder
+
+**Goal:** go from one build zone to a whole song of transitions (into drops, out of them, switches, beat switches and song-to-song), at the same standard as the rest of the plug-in.
+
+### What shipped
+
+| Piece | What it does |
+|---|---|
+| **Transitions** | Any number per song, each with an OUT part, a seam and an IN part, and a kind (Up / Down / Switch). Each transition's render is cached, so editing one doesn't re-render the others. Undo / redo, A/B per transition, saved with the project. |
+| **Section map** | Finds the song's parts on bar lines (checkerboard novelty on a bar-by-bar similarity matrix of timbre, harmony, loudness, low end and drum hits, with a phrase prior), labels them, and suggests the kind of each transition from the energy change. Corrections are saved. |
+| **8 transition moves** | Downlifter, Filter Handoff, Bass Swap (zero-phase crossover), Echo Out (rings past the seam), Reverse In, Drum Fill (your own drums), Half-Time / Double-Time (Signalsmith Stretch), Stop-Time. Six existing moves can also play on the IN side. |
+| **TRANSITIONS tab** | The section strip, every transition on the song, drag handles, and a control bar (add, step, kind, IN length, templates, variation, sections, delete). |
+| **Templates / Variation** | 26 transitions across Trap, Drill, EDM, House, Pop and R&B; Variation re-rolls the settings (locked moves stay). |
+| **Export / LAUNCH** | Export just the edited transition (or its stems); LAUNCH plays it from the next bar line (pad, MIDI G#1 or an automatable parameter). |
+| **Song B** | Switch into a second song or beat on a seam: tempo detected and stretched (same pitch), key shift, loudness matched, cut or mixed in under the OUT part. |
+
+### How it was checked (all automated, run in CI)
+
+| Check | Result |
+|---|---|
+| **Old projects unchanged** | A fingerprint of 282 renders (every factory preset, every move and mode, Tension-linked, timed) is **bit-for-bit identical** on the old and new engines, re-checked after each part |
+| Transitions | Each transition changes only its own bars; the song before the first is untouched; the song sounds the same whichever transition is being edited; the cached render equals a fresh one; save / reload renders exactly the saved song |
+| Clicks at seams | Two transitions on a smooth pad: **0 hard edges**; every IN-side move: strong at the seam, eased out, untouched after IN, no clicks |
+| New moves | All 30 variations through the existing click / DC / mono / length sweeps, plus a behaviour test each (e.g. Bass Swap removes the old low end by 19 dB and changes the rest by 0.05 dB; Half-Time keeps the pitch at 439.9 Hz while Tape Slow-Down drops it to 219.6 Hz) |
+| Section map | A synthetic song with known parts: every line and label right at 44.1, 48 and 96 kHz, with or without the drum analysis |
+| Templates | All 26 render cleanly and change their bars; Variation keeps the move types and locked moves |
+| Export / LAUNCH | The transition export is exactly its bars of the render; LAUNCH waits for the bar line, plays sample-aligned, then hands back |
+| Song B | Tempo of 97 / 130 / 150 BPM beats found within 0.05 BPM at three sample rates; B lands at the song's tempo, keeps its pitch, takes a key shift (494 Hz for +2 st), comes in within 0.5 dB of the song's loudness, no clicks at the seam (cut or blend); saved / reloaded |
+| Damaged projects | 60 more, built from a project with transitions, a section map and Song B: every property set to NaN / infinity / huge / negative / text, children dropped or doubled. **2 bugs found and fixed** (below); now no crash, sane tempo and transitions, finite audio |
+| Closing mid-render | At 96 kHz on a 4-minute capture, the render thread now stops in **under a second** (it now also stops inside the drum analysis, pitch shift, stretch, filter and reverb) |
+| Memory / thread safety | The fuzz above was found by these runs; the full suites are being re-run under AddressSanitizer + UBSan and ThreadSanitizer after the fix (results to follow here) |
+
+### Problems found and fixed along the way
+
+| Problem | Fix |
+|---|---|
+| A transition's export could come out a bar long at some tempos (a few samples of rounding) | Rounding tolerance in samples |
+| Two quick transition edits were merged into one undo step | Adding, removing or changing a transition is always its own undo step |
+| The section map called a busy snare-roll build a drop (44.1 kHz) | A part is a drop mostly by loudness |
+| Tempo detection on short loops (and 150 read as 75 BPM) | Comb-filter beat tracking with a beats-only octave check; Song B takes the octave nearest your song's tempo |
+| A damaged project with no audio could load a zone backwards | The zone is kept finite and the right way round even without audio |
+| **A damaged project with a zero / negative / huge tempo** (or NaN knob values), found by running the new fuzz under the sanitizers | A render that never ended and a gigantic Song B stretch (**13 GB**, then the render thread had to be killed). Every number in a project is now kept finite and in range on load, and Song B stretches by at most 2× either way: the run's peak memory is now **642 MB** |
+
+### Still open
+
+1. **Your ears, on your songs.** The section map is checked on synthetic songs and a real trap mix; real arrangements will sometimes need a line dragged or a part renamed.
+2. Transitions have to sit inside your own song's audio (not inside Song B's part).
+3. A plug-in can't read Cubase's markers, so the section map works from the audio.
+
+---
+
 ## Sources
 
 - [iZotope: Learn Stutter Edit 2 in 10 minutes](https://www.izotope.com/en/learn/learn-stutter-edit-in-10-minutes) · [Stutter Edit 2 features](https://www.izotope.com/en/products/stutter-edit/features) · [MusicTech](https://www.musictech.net/news/gear/izotope-stutter-edit-2/)
