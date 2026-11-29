@@ -206,8 +206,8 @@ The gaps listed in Part 2 still apply. Above all, **nobody has listened yet**. T
 | The section map called a busy snare-roll build a drop (44.1 kHz) | A part is a drop mostly by loudness |
 | Tempo detection on short loops (and 150 read as 75 BPM) | Comb-filter beat tracking with a beats-only octave check; Song B takes the octave nearest your song's tempo |
 | A damaged project with no audio could load a zone backwards | The zone is kept finite and the right way round even without audio |
-| A damaged project with a transition id of 2,147,483,647 (UBSan) | Adding a transition overflowed the next id | Ids are kept between 1 and a million |
-| **A damaged project with a zero / negative / huge tempo** (or NaN knob values), found by running the new fuzz under the sanitizers | A render that never ended and a gigantic Song B stretch (**13 GB**, then the render thread had to be killed). Every number in a project is now kept finite and in range on load, and Song B stretches by at most 2× either way: the run's peak memory is now **642 MB** |
+| A damaged project with a transition id of 2,147,483,647 overflowed the next id when a transition was added (UBSan) | Ids are kept between 1 and a million |
+| **A damaged project with a zero / negative / huge tempo** (or NaN knob values), found by running the new fuzz under the sanitizers: a render that never ended and a gigantic Song B stretch (**13 GB**, then the render thread had to be killed) | Every number in a project is kept finite and in range on load, and Song B stretches by at most 2× either way: the run's peak memory is now **642 MB** |
 
 ### Still open
 
