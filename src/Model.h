@@ -39,6 +39,15 @@ enum class MoveType : int
     Width,      // stereo collapse to mono / widen
     Scratch,    // vinyl scratch, rewind, brake
     PreVerb,    // the drop's own downbeat, reverb-swelled in reverse into the drop
+    // page 4: transition moves
+    Downlifter,    // falling noise / sub drop after the seam
+    FilterHandoff, // low-pass closes on the old section, high-pass opens on the new one
+    BassSwap,      // clean low-end handoff on the seam (zero-phase crossover)
+    EchoOut,       // the music stops and its last hit echoes on across the seam
+    ReverseIn,     // the new section's first hit, reversed, sucking into the seam
+    DrumFill,      // a real fill played with your own detected drums
+    HalfTime,      // half-time / double-time / tape slow-down before the seam
+    StopTime,      // everything cuts but one part right before the seam
     NumTypes
 };
 
@@ -49,12 +58,19 @@ enum class TransitionKind : int { Up = 0, Down, Switch };
 constexpr int numTransitionKinds = 3;
 
 /** Moves that play after the drop (on the downbeat) rather than inside the build zone. */
-inline bool playsAfterDrop (MoveType t) { return t == MoveType::Impact || t == MoveType::Boom; }
+inline bool playsAfterDrop (MoveType t) { return t == MoveType::Impact || t == MoveType::Boom || t == MoveType::Downlifter; }
+
+/** OUT moves whose sound carries on past the seam (rendered after the drop as well). */
+inline bool ringsPastSeam (MoveType t) { return t == MoveType::EchoOut; }
+
+/** Moves that work on both sides of the seam: the end of the old section (OUT) and the
+    start of the new one (IN). */
+inline bool spansSeam (MoveType t) { return t == MoveType::FilterHandoff || t == MoveType::BassSwap; }
 
 /** Moves that can play your own sample. */
 inline bool moveTakesSample (MoveType t)
 {
-    return t == MoveType::Riser || t == MoveType::RevCrash || t == MoveType::Impact || t == MoveType::Boom;
+    return t == MoveType::Riser || t == MoveType::RevCrash || t == MoveType::Impact || t == MoveType::Boom || t == MoveType::Downlifter;
 }
 
 /** Moves that can also play on a transition's IN side (after the seam), mirrored. */
@@ -69,8 +85,11 @@ inline bool movePlaysIn (const struct Move&);
 inline bool moveHasPattern (MoveType t) { return t == MoveType::Chops || t == MoveType::Stutter; }
 constexpr int patternSteps = 16;
 
-/** Which page of effect cards a move lives on: 0 main moves, 1 build & drop, 2 fx moves. */
-inline int cardPage (MoveType t) { return (int) t >= (int) MoveType::DelayThrow ? 2 : ((int) t >= (int) MoveType::Riser ? 1 : 0); }
+/** Which page of effect cards a move lives on: 0 main moves, 1 build & drop, 2 fx moves, 3 transition moves. */
+inline int cardPage (MoveType t)
+{
+    return (int) t >= (int) MoveType::Downlifter ? 3 : ((int) t >= (int) MoveType::DelayThrow ? 2 : ((int) t >= (int) MoveType::Riser ? 1 : 0));
+}
 
 //==============================================================================
 /** Note divisions used by the card dropdowns. Values are in quarter-note beats
@@ -149,14 +168,26 @@ struct Move
 
 inline bool movePlaysIn (const Move& m) { return m.onIn && moveCanPlayIn (m.type) && ! (m.type == MoveType::Atmos && m.mode == 6); }   // (a reverse swell only builds into something)
 /** IN moves are released back to the untouched audio across the IN part (full at the seam).
-    Filter sweeps already end fully open, so they don't need it. */
-inline bool inMoveNeedsRelease (const Move& m) { return ! (m.type == MoveType::Filter && m.mode <= 1); }
+    Filter sweeps already end fully open, so they don't need it; nor do the seam moves,
+    which shape their own IN half. */
+inline bool inMoveNeedsRelease (const Move& m) { return ! (m.type == MoveType::Filter && m.mode <= 1) && ! spansSeam (m.type); }
+/** Does this move work on the IN part (after the seam)? */
+inline bool usesInPart (const Move& m)
+{
+    return movePlaysIn (m) || (m.type == MoveType::FilterHandoff && m.mode != 2) || (m.type == MoveType::BassSwap && m.mode != 0);
+}
+/** Does this move work on the OUT part (before the seam)? */
+inline bool usesOutPart (const Move& m)
+{
+    return ! playsAfterDrop (m.type) && ! movePlaysIn (m) && ! (m.type == MoveType::BassSwap && m.mode == 1);
+}
 
 const char* typeName (MoveType);              // "Reverse"
 const char* cardTitle (MoveType);             // "REVERSE"
 juce::StringArray modeNames (MoveType);       // variant names for the stack menu
 juce::String knobName (MoveType, int which);  // "Mix", "Depth"...
 juce::String knobValueText (const Move&, int which);
+double bassSwapCrossover (float knob);        // Bass Swap's crossover (Hz)
 Move defaultMove (MoveType);
 int canonicalOrder (MoveType);                // used when Roll / power adds moves
 

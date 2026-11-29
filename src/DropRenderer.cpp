@@ -141,7 +141,7 @@ namespace
         // (rounded up to whole bars so exports still land on the grid).
         int tail = 0;
         for (auto& m : z.moves)
-            if (m.enabled && playsAfterDrop (m.type))
+            if (m.enabled && (playsAfterDrop (m.type) || (ringsPastSeam (m.type) && ! m.customRegion)))
             {
                 const double endBeats = m.customRegion ? juce::jmax (0.25, m.regionEnd) : afterDropTailBeats (m, model.beatsPerBar(), model.bpm);
                 tail = juce::jmax (tail, (int) std::llround (endBeats * spb));
@@ -161,7 +161,7 @@ namespace
 
         // IN: the moves that work on the new section, after the seam (inside the clip)
         bool anyIn = false;
-        for (auto& m : z.moves) anyIn |= m.enabled && movePlaysIn (m);
+        for (auto& m : z.moves) anyIn |= m.enabled && usesInPart (m);
         const int inLen = anyIn ? (int) juce::jlimit<juce::int64> (0, clipLen - ze, (juce::int64) std::llround (z.inBeats * spb)) : 0;
         seg.inLength = inLen >= 64 ? inLen : 0;
 
@@ -230,7 +230,7 @@ namespace
         {
             if (juce::Thread::currentThreadShouldExit())   // closing: stop now, this result is thrown away
                 return false;
-            if (! m.enabled || playsAfterDrop (m.type) || movePlaysIn (m))
+            if (! m.enabled || ! usesOutPart (m))
                 continue;
 
             applyLinked (m, ctx, main, fx, false, [&] (const Move& mv, const MoveContext& c, juce::AudioBuffer<float>& mn, juce::AudioBuffer<float>& fb)
@@ -353,6 +353,7 @@ namespace
                 inMain.copyFrom (ch, 0, seg.music, ch, n, il);
             inBefore.makeCopyOf (inMain);
             MoveContext ic = ctx;
+            ic.inSide = true;
             ic.zoneStartInClip = ze;
             ic.lengthOverride = il / spb;
             measureLevels (inMain, sr, ic);
@@ -360,7 +361,7 @@ namespace
             {
                 if (juce::Thread::currentThreadShouldExit())
                     return false;
-                if (m.enabled && movePlaysIn (m))
+                if (m.enabled && usesInPart (m))
                     applyLinked (m, ic, inMain, inFx, true, [il] (const Move& mv, const MoveContext& c, juce::AudioBuffer<float>& mn, juce::AudioBuffer<float>& fb)
                     {
                         if (! inMoveNeedsRelease (mv))
@@ -412,7 +413,8 @@ namespace
             {
                 if (juce::Thread::currentThreadShouldExit())
                     return false;
-                if (postLen <= 0 || ! m.enabled || ! playsAfterDrop (m.type)) continue;
+                if (postLen <= 0 || ! m.enabled) continue;
+                if (! playsAfterDrop (m.type) && ! (ringsPastSeam (m.type) && ! m.customRegion)) continue;
                 MoveContext pc = ctx;
                 pc.userSample = sampleFor (model, m);
                 if (! m.customRegion)

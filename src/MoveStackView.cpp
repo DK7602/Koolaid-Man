@@ -286,6 +286,8 @@ void MoveStackView::showRowMenu (int index)
     menu.addItem (7, "Reset Timing (Auto)", m.customRegion);
     menu.addItem (8, "Link to Tension", true, m.tensionLink);
     menu.addItem (9, "Lock (Keep on ROLL)", true, m.locked);
+    if (km::moveCanPlayIn (m.type))
+        menu.addItem (14, "Play on the IN Side (After the Seam)", ! (m.type == km::MoveType::Atmos && m.mode == 6), m.onIn);
     if (km::moveTakesSample (m.type))
     {
         menu.addItem (12, m.hasSample() ? "Your Sample: " + m.sampleName + " (Change...)" : "Use Your Own Sample...", true, m.hasSample());
@@ -352,6 +354,7 @@ void MoveStackView::showRowMenu (int index)
         else if (result == 11) m.patternOn = false;
         else if (result == 12) { if (onLoadSample) onLoadSample (uid); return; }
         else if (result == 13) { m.sampleId = {}; m.sampleName = {}; m.samplePath = {}; }
+        else if (result == 14) { m.onIn = ! m.onIn; m.customRegion = false; }
 
         if (onStackEdited) onStackEdited();
         refresh();

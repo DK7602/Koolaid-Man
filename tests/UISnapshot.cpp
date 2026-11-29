@@ -113,8 +113,18 @@ public:
             }
             if (args.contains ("livepads"))
             {
-                editor.showCardPage (3);
+                editor.showCardPage (4);
                 proc->setLivePad (2, true);   // one pad held, for the lights
+            }
+            if (args.contains ("page4"))
+            {
+                auto& mv = proc->getModel().moves;
+                mv.push_back (km::defaultMove (km::MoveType::FilterHandoff));
+                mv.push_back (km::defaultMove (km::MoveType::EchoOut));
+                mv.push_back (km::defaultMove (km::MoveType::DrumFill));
+                proc->modelChanged (true);
+                editor.refreshForSnapshot();
+                editor.showCardPage (3);
             }
             if (args.contains ("page3"))
             {

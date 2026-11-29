@@ -34,6 +34,8 @@ bool moveHasLength (MoveType t)
         case MoveType::Reverse: case MoveType::TapeStop: case MoveType::Riser: case MoveType::RevCrash:
         case MoveType::Gap: case MoveType::Impact: case MoveType::Boom: case MoveType::Bitcrush:
         case MoveType::Phaser: case MoveType::Width: case MoveType::Scratch: case MoveType::PreVerb:
+        case MoveType::Downlifter: case MoveType::FilterHandoff: case MoveType::BassSwap: case MoveType::EchoOut:
+        case MoveType::ReverseIn: case MoveType::DrumFill: case MoveType::HalfTime: case MoveType::StopTime:
             return true;
         default: break;
     }
@@ -98,6 +100,14 @@ const char* typeName (MoveType t)
         case MoveType::Width:     return "Width";
         case MoveType::Scratch:   return "Vinyl";
         case MoveType::PreVerb:   return "Pre-Verb";
+        case MoveType::Downlifter:    return "Downlifter";
+        case MoveType::FilterHandoff: return "Filter Handoff";
+        case MoveType::BassSwap:      return "Bass Swap";
+        case MoveType::EchoOut:       return "Echo Out";
+        case MoveType::ReverseIn:     return "Reverse In";
+        case MoveType::DrumFill:      return "Drum Fill";
+        case MoveType::HalfTime:      return "Half-Time";
+        case MoveType::StopTime:      return "Stop-Time";
         default: break;
     }
     return "";
@@ -129,6 +139,14 @@ const char* cardTitle (MoveType t)
         case MoveType::Width:     return "STEREO WIDTH";
         case MoveType::Scratch:   return "VINYL SCRATCH";
         case MoveType::PreVerb:   return "PRE-VERB";
+        case MoveType::Downlifter:    return "DOWNLIFTER";
+        case MoveType::FilterHandoff: return "FILTER HANDOFF";
+        case MoveType::BassSwap:      return "BASS SWAP";
+        case MoveType::EchoOut:       return "ECHO OUT";
+        case MoveType::ReverseIn:     return "REVERSE IN";
+        case MoveType::DrumFill:      return "DRUM FILL";
+        case MoveType::HalfTime:      return "HALF-TIME";
+        case MoveType::StopTime:      return "STOP-TIME";
         default: break;
     }
     return "";
@@ -160,6 +178,14 @@ juce::StringArray modeNames (MoveType t)
         case MoveType::Width:     return { "Collapse To Mono", "Widen Out", "Mono Snap" };
         case MoveType::Scratch:   return { "Baby Scratch", "Rewind", "Brake" };
         case MoveType::PreVerb:   return { "Downbeat", "Drop Bar", "Snare" };
+        case MoveType::Downlifter:    return { "Noise Fall", "Sub Drop", "Noise + Sub" };
+        case MoveType::FilterHandoff: return { "LP Out > HP In", "HP Out > LP In", "LP Out Only" };
+        case MoveType::BassSwap:      return { "Kill Old Bass", "Late New Bass", "Full Swap" };
+        case MoveType::EchoOut:       return { "Straight", "Ping-Pong", "Tape" };
+        case MoveType::ReverseIn:     return { "Dry", "Swell", "Gated" };
+        case MoveType::DrumFill:      return { "Snare Run", "Kick Run", "Trap Fill", "Tom Fill" };
+        case MoveType::HalfTime:      return { "Half-Time", "Double-Time", "Tape Slow-Down" };
+        case MoveType::StopTime:      return { "Keep Lows", "Keep Highs", "Keep Vocal", "Hits Only" };
         default: break;
     }
     return {};
@@ -191,6 +217,14 @@ juce::String knobName (MoveType t, int which)
         case MoveType::Width:     return "Amount";
         case MoveType::Scratch:   return "Speed";
         case MoveType::PreVerb:   return "Level";
+        case MoveType::Downlifter:    return "Level";
+        case MoveType::FilterHandoff: return "Depth";
+        case MoveType::BassSwap:      return "X-Over";
+        case MoveType::EchoOut:       return "Feedback";
+        case MoveType::ReverseIn:     return "Level";
+        case MoveType::DrumFill:      return "Level";
+        case MoveType::HalfTime:      return "Mix";
+        case MoveType::StopTime:      return "Depth";
         default: break;
     }
     return {};
@@ -198,6 +232,7 @@ juce::String knobName (MoveType t, int which)
 
 static double stutterSpanBars (float knob) { return std::pow (2.0, -2.0 + 4.0 * (double) knob); }
 static double filterCutoffHz (float knob)  { return 20.0 * std::pow (1000.0, (double) knob); }
+double bassSwapCrossover (float knob)      { return 60.0 * std::pow (5.0, (double) juce::jlimit (0.0f, 1.0f, knob)); }
 
 juce::String knobValueText (const Move& m, int which)
 {
@@ -215,6 +250,9 @@ juce::String knobValueText (const Move& m, int which)
                 const double hz = filterCutoffHz (v);
                 return hz >= 1000.0 ? juce::String (hz / 1000.0, 1) + " kHz" : juce::String ((int) hz) + " Hz";
             }
+            break;
+        case MoveType::BassSwap:
+            if (which == 0) return juce::String ((int) std::round (bassSwapCrossover (v))) + " Hz";
             break;
         default: break;
     }
@@ -244,6 +282,11 @@ bool moveHasRamp (const Move& m)
         case MoveType::Phaser:
         case MoveType::PreVerb:   return true;
         case MoveType::Width:     return m.mode != 2;
+        case MoveType::Downlifter:
+        case MoveType::FilterHandoff:
+        case MoveType::ReverseIn:
+        case MoveType::DrumFill:  return true;
+        case MoveType::BassSwap:  return m.mode != 1;
         default: break;
     }
     return false;
@@ -276,6 +319,12 @@ double shapeCurve (const Move& m, double t, double autoPow)
 
 juce::String Move::stackLabel() const
 {
+    if (movePlaysIn (*this))   // after the seam
+    {
+        Move c = *this;
+        c.onIn = false;
+        return "IN: " + c.stackLabel();
+    }
     const auto& d = divisions();
     const juce::String div = moveLengthText (*this, true);
     const auto modes = modeNames (type);
@@ -320,6 +369,11 @@ juce::String Move::stackLabel() const
         case MoveType::Scratch:
             return juce::String (mode == 0 ? "Scratch (" : (mode == 1 ? "Rewind (" : "Vinyl Brake (")) + div + ")";
         case MoveType::PreVerb:   return "Pre-Verb (" + div + ", " + modeName + ")";
+        case MoveType::Downlifter:
+            return "Downlifter (" + div + ", " + (hasSample() ? sampleLabel : modeName) + ")";
+        case MoveType::FilterHandoff: case MoveType::BassSwap: case MoveType::EchoOut: case MoveType::ReverseIn:
+        case MoveType::DrumFill: case MoveType::HalfTime: case MoveType::StopTime:
+            return juce::String (typeName (type)) + " (" + div + ", " + modeName + ")";
         default: break;
     }
     return {};
@@ -353,6 +407,14 @@ Move defaultMove (MoveType t)
         case MoveType::Width:     m.division = 8; m.knob = 0.9f; break;     // 4 bars
         case MoveType::Scratch:   m.division = 5; m.knob = 0.55f; break;    // 1/2
         case MoveType::PreVerb:   m.division = 6; m.knob = 0.6f; break;     // 1 bar
+        case MoveType::Downlifter:    m.division = 7; m.knob = 0.6f; break;  // 2 bars after the seam
+        case MoveType::FilterHandoff: m.division = 6; m.knob = 0.6f; break;  // 1 bar
+        case MoveType::BassSwap:      m.division = 4; m.knob = 0.5f; break;  // 1 beat, ~134 Hz
+        case MoveType::EchoOut:       m.division = 4; m.knob = 0.6f; break;  // 1/4 echoes
+        case MoveType::ReverseIn:     m.division = 4; m.knob = 0.7f; break;  // 1 beat
+        case MoveType::DrumFill:      m.division = 5; m.knob = 0.75f; break; // 2 beats
+        case MoveType::HalfTime:      m.division = 6; m.knob = 1.0f; break;  // 1 bar
+        case MoveType::StopTime:      m.division = 5; m.knob = 1.0f; break;  // 2 beats
         default: break;
     }
     return m;
@@ -384,6 +446,14 @@ int canonicalOrder (MoveType t)
         case MoveType::Gap:       return 19;
         case MoveType::Impact:    return 20;
         case MoveType::Boom:      return 21;
+        case MoveType::HalfTime:      return -1;   // re-times the audio: first
+        case MoveType::DrumFill:      return 0;
+        case MoveType::FilterHandoff: return 6;
+        case MoveType::BassSwap:      return 7;
+        case MoveType::EchoOut:       return 12;
+        case MoveType::ReverseIn:     return 18;
+        case MoveType::StopTime:      return 19;
+        case MoveType::Downlifter:    return 21;
         default: break;
     }
     return 22;

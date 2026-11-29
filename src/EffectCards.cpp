@@ -260,6 +260,60 @@ namespace
                 p.closeSubPath();
                 p.addRectangle (x + w * 0.82f, y, w * 0.14f, h * 0.95f);
                 break;
+            case MoveType::Downlifter:   // falling zig-zag with an arrow
+                p.startNewSubPath (x, y);
+                p.lineTo (x + w * 0.3f, y + h * 0.35f); p.lineTo (x + w * 0.45f, y + h * 0.2f); p.lineTo (x + w * 0.8f, y + h * 0.7f);
+                p = p.createPathWithRoundedCorners (2.0f);
+                { juce::Path s; juce::PathStrokeType (4.0f).createStrokedPath (s, p); p = s; }
+                p.addTriangle (x + w * 0.62f, y + h * 0.82f, x + w, y + h, x + w * 0.9f, y + h * 0.58f);
+                break;
+            case MoveType::FilterHandoff: // two filter curves crossing
+            {
+                juce::Path c;
+                c.startNewSubPath (x, y + h * 0.25f); c.lineTo (x + w * 0.4f, y + h * 0.25f); c.quadraticTo (x + w * 0.55f, y + h * 0.25f, x + w * 0.65f, y + h);
+                c.startNewSubPath (x + w * 0.35f, y + h); c.quadraticTo (x + w * 0.45f, y + h * 0.25f, x + w * 0.6f, y + h * 0.25f); c.lineTo (x + w, y + h * 0.25f);
+                juce::PathStrokeType (3.5f).createStrokedPath (p, c);
+                break;
+            }
+            case MoveType::BassSwap:     // two arrows swapping
+                p.addTriangle (x, y + h * 0.3f, x + w * 0.25f, y, x + w * 0.25f, y + h * 0.6f);
+                p.addRectangle (x + w * 0.22f, y + h * 0.2f, w * 0.7f, h * 0.2f);
+                p.addTriangle (x + w, y + h * 0.7f, x + w * 0.75f, y + h * 0.4f, x + w * 0.75f, y + h);
+                p.addRectangle (x + w * 0.08f, y + h * 0.6f, w * 0.7f, h * 0.2f);
+                break;
+            case MoveType::EchoOut:      // a bar, then echoes getting smaller
+                p.addRectangle (x, y, w * 0.14f, h);
+                for (int k = 0; k < 3; ++k)
+                {
+                    const float r = h * (0.55f - 0.14f * k);
+                    p.addEllipse (x + w * (0.36f + 0.25f * k) - r * 0.5f, y + h * 0.5f - r * 0.5f, r, r);
+                }
+                break;
+            case MoveType::ReverseIn:    // a reversed wave swelling into a bar line
+                p.startNewSubPath (x, y + h * 0.5f);
+                for (int k = 0; k <= 12; ++k)
+                {
+                    const float t = k / 12.0f;
+                    p.lineTo (x + w * 0.8f * t, y + h * 0.5f + (k % 2 == 0 ? -1.0f : 1.0f) * h * 0.48f * t);
+                }
+                { juce::Path s; juce::PathStrokeType (2.5f).createStrokedPath (s, p); p = s; }
+                p.addRectangle (x + w * 0.86f, y, w * 0.14f, h);
+                break;
+            case MoveType::DrumFill:     // drum
+                p.addEllipse (x + w * 0.1f, y, w * 0.8f, h * 0.35f);
+                p.addRectangle (x + w * 0.1f, y + h * 0.18f, w * 0.8f, h * 0.62f);
+                p.addEllipse (x + w * 0.1f, y + h * 0.62f, w * 0.8f, h * 0.35f);
+                break;
+            case MoveType::HalfTime:     // a long note and two short ones
+                p.addRoundedRectangle (x, y + h * 0.2f, w * 0.55f, h * 0.6f, 3.0f);
+                p.addRoundedRectangle (x + w * 0.62f, y + h * 0.2f, w * 0.16f, h * 0.6f, 2.0f);
+                p.addRoundedRectangle (x + w * 0.84f, y + h * 0.2f, w * 0.16f, h * 0.6f, 2.0f);
+                break;
+            case MoveType::StopTime:     // stop sign: a square with a bar
+                p.addRoundedRectangle (x + w * 0.2f, y, h, h, 3.0f);
+                p.setUsingNonZeroWinding (false);
+                p.addRectangle (x + w * 0.2f + h * 0.2f, y + h * 0.4f, h * 0.6f, h * 0.2f);
+                break;
             default: break;
         }
         g.setColour (juce::Colour (0xaa1a0b2a));
@@ -295,7 +349,8 @@ namespace
     {
     public:
         WideCard (juce::Rectangle<int> card, MoveType t, float h, juce::String knobLabel, juce::String valueLabel)
-            : type (t), hue (h), knobText (std::move (knobLabel)), valueText (std::move (valueLabel))
+            : type (t), hue (h), knobText (std::move (knobLabel)), valueText (std::move (valueLabel)),
+              compact (card.getWidth() < 260), knobX (compact ? 50 : 62)
         {
             setBounds (card.expanded (4));
             setInterceptsMouseClicks (false, false);
@@ -303,8 +358,10 @@ namespace
         juce::Colour faceTint()
         {
             ensure (scale);
-            return image.getPixelAt ((4 + 62 - 7) * scale, (4 + 66 - 8) * scale);
+            return image.getPixelAt ((4 + knobX - 7) * scale, (4 + 66 - 8) * scale);
         }
+        const bool compact;   // the narrow cards on the TRANSITION page
+        const int knobX;
         void paint (juce::Graphics& g) override
         {
             ensure (Skin::wantsHiRes (g) ? 2 : 1);   // built from the 2x art on HiDPI screens / big windows
@@ -316,22 +373,32 @@ namespace
                 g.drawImage (image, getLocalBounds().toFloat());
             }
             const auto& sk = Skin::get();
-            drawIcon (g, type, { 16.0f, 12.0f, 30.0f, 22.0f });
-            drawShadowText (g, km::cardTitle (type), { 54.0f, 9.0f, (float) getWidth() - 100.0f, 28.0f }, sk.bold (21.0f),
+            drawIcon (g, type, compact ? juce::Rectangle<float> { 14.0f, 13.0f, 26.0f, 19.0f } : juce::Rectangle<float> { 16.0f, 12.0f, 30.0f, 22.0f });
+            const juce::String title (km::cardTitle (type));
+            auto titleFont = sk.bold (compact ? 18.5f : 21.0f);
+            const float titleW = (float) getWidth() - (compact ? 84.0f : 100.0f);
+            // (long names on the narrow cards shrink to fit)
+            if (compact)
+                while (titleFont.getHeight() > 13.0f && juce::GlyphArrangement::getStringWidth (titleFont, title) > titleW)
+                    titleFont = titleFont.withHeight (titleFont.getHeight() - 0.5f);
+            drawShadowText (g, title, { compact ? 46.0f : 54.0f, 9.0f, titleW, 28.0f }, titleFont,
                             juce::Justification::centredLeft, juce::Colour (0xfffdf6ff), juce::Colour (0x8c000000));
-            drawShadowText (g, knobText, { 4.0f + 62.0f - 40.0f, 4.0f + 90.0f, 80.0f, 18.0f }, sk.bold (17.0f),
+            drawShadowText (g, knobText, { 4.0f + (float) knobX - 40.0f, 4.0f + 90.0f, 80.0f, 18.0f }, sk.bold (compact ? 15.0f : 17.0f),
                             juce::Justification::centred, juce::Colour (0xfffdf6ff), juce::Colour (0x8c000000));
-            drawShadowText (g, "TYPE", { 4.0f + 104.0f, 4.0f + 40.0f, 66.0f, 24.0f }, sk.bold (17.0f),
-                            juce::Justification::centredRight, juce::Colour (0xfffdf6ff), juce::Colour (0x8c000000));
-            drawShadowText (g, valueText, { 4.0f + 104.0f, 4.0f + 72.0f, 66.0f, 24.0f }, sk.bold (17.0f),
-                            juce::Justification::centredRight, juce::Colour (0xfffdf6ff), juce::Colour (0x8c000000));
+            if (! compact)
+            {
+                drawShadowText (g, "TYPE", { 4.0f + 104.0f, 4.0f + 40.0f, 66.0f, 24.0f }, sk.bold (17.0f),
+                                juce::Justification::centredRight, juce::Colour (0xfffdf6ff), juce::Colour (0x8c000000));
+                drawShadowText (g, valueText, { 4.0f + 104.0f, 4.0f + 72.0f, 66.0f, 24.0f }, sk.bold (17.0f),
+                                juce::Justification::centredRight, juce::Colour (0xfffdf6ff), juce::Colour (0x8c000000));
+            }
         }
     private:
         void ensure (int k)
         {
             if (version != Skin::get().version() || ! image.isValid() || k != scale)
             {
-                image = buildWideCard (getWidth() - 8, getHeight() - 8, hue, { 4 + 62, 4 + 66 }, k);
+                image = buildWideCard (getWidth() - 8, getHeight() - 8, hue, { 4 + knobX, 4 + 66 }, k);
                 version = Skin::get().version();
                 scale = k;
             }
@@ -753,6 +820,15 @@ EffectCards::EffectCards (KoolaidProcessor& p, MoveStackView& s, juce::Component
         { MoveType::Width,    { 466, 752, 306, 109 }, 0.62f, "AMOUNT", "LENGTH", "Squeezes the build to mono so the drop hits full width (or widens it)" },
         { MoveType::Scratch,  { 790, 752, 306, 109 }, 0.04f, "SPEED", "LENGTH", "Vinyl: baby scratches, a DJ rewind, or a turntable brake into the drop" },
         { MoveType::PreVerb,  { 1114, 752, 306, 109 }, 0.15f, "LEVEL", "LENGTH", "The drop's own downbeat, reverb-swelled in reverse so it rises into the drop" },
+        // page 4: transition moves (narrow cards, four across)
+        { MoveType::Downlifter,    { 466, 630, 229, 109 }, 0.55f, "LEVEL", "LENGTH", "Falling noise and / or a sub dropping in pitch, right after the seam (the opposite of a riser)" },
+        { MoveType::FilterHandoff, { 707, 630, 229, 109 }, 0.33f, "DEPTH", "LENGTH", "The old section's low-pass closes before the seam while the new one opens up from a high-pass after it" },
+        { MoveType::BassSwap,      { 948, 630, 229, 109 }, 0.95f, "X-OVER", "LENGTH", "Clean low-end handoff: the old bass fades out before the seam and / or the new bass lands a beat late" },
+        { MoveType::EchoOut,       { 1189, 630, 229, 109 }, 0.47f, "FEEDBACK", "TIME", "The music stops a beat before the seam and its last beat echoes on into the new section" },
+        { MoveType::ReverseIn,     { 466, 752, 229, 109 }, 0.20f, "LEVEL", "LENGTH", "The new section's first beat, played backwards, sucking into the seam" },
+        { MoveType::DrumFill,      { 707, 752, 229, 109 }, 0.08f, "LEVEL", "LENGTH", "A drum fill made from your own detected drums: snare run, kick run, trap fill or tom fill" },
+        { MoveType::HalfTime,      { 948, 752, 229, 109 }, 0.70f, "MIX", "LENGTH", "Half-time or double-time feel right before the seam (same pitch), or a tape slow-down" },
+        { MoveType::StopTime,      { 1189, 752, 229, 109 }, 0.00f, "DEPTH", "LENGTH", "Everything cuts except one part (the lows, the top, the vocal or the drum hits) right before the seam" },
     };
     for (auto& d : wides)
     {
@@ -772,7 +848,8 @@ EffectCards::EffectCards (KoolaidProcessor& p, MoveStackView& s, juce::Component
         c->title->setTooltip (juce::String (d.tip) + " - click for variations");
         parent.addChildComponent (*c->title);
 
-        c->knob = std::make_unique<SkinKnob> (juce::Point<float> ((float) x + 62.0f, (float) y + 66.0f));
+        const bool compact = w < 260;
+        c->knob = std::make_unique<SkinKnob> (juce::Point<float> ((float) x + (compact ? 50.0f : 62.0f), (float) y + 66.0f));
         c->knob->setTint (c->wide->faceTint());
         c->knob->setDefault (km::defaultMove (d.type).knob);
         c->knob->onBubble = [this] (SkinKnob& kn, const juce::String& t, bool show) { if (onBubble) onBubble (kn, t, show); };
@@ -786,7 +863,7 @@ EffectCards::EffectCards (KoolaidProcessor& p, MoveStackView& s, juce::Component
         c->knob->setTooltip (juce::String (d.tip) + " (drag, double-click to reset)");
         parent.addChildComponent (*c->knob);
 
-        c->artMode = std::make_unique<ArtBox> (juce::Rectangle<int> (x + 176, y + 43, 122, 24));
+        c->artMode = std::make_unique<ArtBox> (compact ? juce::Rectangle<int> (x + 98, y + 43, 124, 24) : juce::Rectangle<int> (x + 176, y + 43, 122, 24));
         c->artMode->onClick = [this, card] { showTitleMenu (*card); };
         c->artMode->onWheel = [this, card] (float dy)
         {
@@ -799,7 +876,7 @@ EffectCards::EffectCards (KoolaidProcessor& p, MoveStackView& s, juce::Component
         c->artMode->setTooltip ("Variation");
         parent.addChildComponent (*c->artMode);
 
-        c->artValue = std::make_unique<ArtBox> (juce::Rectangle<int> (x + 176, y + 75, 122, 24));
+        c->artValue = std::make_unique<ArtBox> (compact ? juce::Rectangle<int> (x + 98, y + 75, 124, 24) : juce::Rectangle<int> (x + 176, y + 75, 122, 24));
         c->artValue->onClick = [this, card] { showValueMenu (*card, card->artValue.get()); };
         c->artValue->onWheel = [this, card] (float dy)
         {
@@ -809,7 +886,8 @@ EffectCards::EffectCards (KoolaidProcessor& p, MoveStackView& s, juce::Component
             if (onStackChanged) onStackChanged();
             refresh();
         };
-        c->artValue->setTooltip (juce::String (d.value).toLowerCase().replaceFirstOccurrenceOf ("l", "L"));
+        c->artValue->setTooltip (compact ? juce::String (d.value).substring (0, 1) + juce::String (d.value).substring (1).toLowerCase()
+                                         : juce::String (d.value).toLowerCase().replaceFirstOccurrenceOf ("l", "L"));
         parent.addChildComponent (*c->artValue);
 
         c->shade = std::make_unique<CardShade> (d.card);
@@ -831,20 +909,16 @@ EffectCards::EffectCards (KoolaidProcessor& p, MoveStackView& s, juce::Component
         livePanel = std::move (lp);
     }
 
-    auto tab1 = std::make_unique<PageTab> (juce::Rectangle<int> (948, 589, 120, 23), "MAIN MOVES");
-    auto tab2 = std::make_unique<PageTab> (juce::Rectangle<int> (1074, 589, 124, 23), "BUILD & DROP");
-    auto tab3 = std::make_unique<PageTab> (juce::Rectangle<int> (1204, 589, 104, 23), "FX MOVES");
-    auto tab4 = std::make_unique<PageTab> (juce::Rectangle<int> (1314, 589, 108, 23), "LIVE PADS");
-    tab1->onClick = [this] { setPage (0); };
-    tab2->onClick = [this] { setPage (1); };
-    tab3->onClick = [this] { setPage (2); };
-    tab4->onClick = [this] { setPage (3); };
-    for (auto* t : { tab1.get(), tab2.get(), tab3.get(), tab4.get() })
+    const std::pair<juce::Rectangle<int>, const char*> tabDefs[] = {
+        { { 848, 589, 108, 23 }, "MAIN MOVES" }, { { 961, 589, 116, 23 }, "BUILD & DROP" }, { { 1082, 589, 92, 23 }, "FX MOVES" },
+        { { 1179, 589, 142, 23 }, "TRANSITION" }, { { 1326, 589, 96, 23 }, "LIVE PADS" } };
+    for (int i = 0; i < 5; ++i)
+    {
+        auto t = std::make_unique<PageTab> (tabDefs[i].first, tabDefs[i].second);
+        t->onClick = [this, i] { setPage (i); };
         parent.addAndMakeVisible (*t);
-    tabs.push_back (std::move (tab1));
-    tabs.push_back (std::move (tab2));
-    tabs.push_back (std::move (tab3));
-    tabs.push_back (std::move (tab4));
+        tabs.push_back (std::move (t));
+    }
 
     setPage (0);
     refresh();
@@ -852,11 +926,11 @@ EffectCards::EffectCards (KoolaidProcessor& p, MoveStackView& s, juce::Component
 
 void EffectCards::setPage (int p)
 {
-    page = juce::jlimit (0, 3, p);
+    page = juce::jlimit (0, 4, p);
     page2Panel->setVisible (page >= 1);
     if (page >= 1) page2Panel->toFront (false);
-    livePanel->setVisible (page == 3);
-    if (page == 3) livePanel->toFront (false);
+    livePanel->setVisible (page == 4);
+    if (page == 4) livePanel->toFront (false);
     for (auto& c : cards)
         for (auto* comp : c->components())
         {
@@ -875,7 +949,7 @@ void EffectCards::followSelection()
     if (sel >= 0 && sel < (int) moves.size())
     {
         const int want = km::cardPage (moves[(size_t) sel].type);
-        if (want != page && page != 3) setPage (want);   // the LIVE PADS page stays put while you perform
+        if (want != page && page != 4) setPage (want);   // the LIVE PADS page stays put while you perform
     }
     refresh();
 }

@@ -506,6 +506,9 @@ void KoolaidProcessor::modelChanged (bool markPresetDirty)
 
     assignUids (model.moves);
     const double clipBeats = model.clipLengthBeats();
+    // a move on the IN side needs an IN part to work on: give it a bar
+    if (model.inBeats < 0.25 && std::any_of (model.moves.begin(), model.moves.end(), [] (const Move& m) { return m.enabled && usesInPart (m); }))
+        model.inBeats = model.beatsPerBar();
     if (clipBeats > 0)
         fitTransition (model.zoneStart, model.zoneEnd, model.inBeats, model.others, clipBeats);
     updatePlayRange();

@@ -29,6 +29,10 @@ struct MoveContext
     // working out its own length from its settings.
     double lengthOverride = -1.0;
 
+    // Seam moves (Filter Handoff, Bass Swap) run twice: on the OUT part, and on the IN part
+    // (the start of the new section) with this set.
+    bool inSide = false;
+
     double bpm() const { return 60.0 * sampleRate / juce::jmax (1.0, samplesPerBeat); }
 };
 

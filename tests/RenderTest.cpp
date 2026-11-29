@@ -312,7 +312,7 @@ int main (int argc, char** argv)
             const auto ms = juce::Time::getMillisecondCounterHiRes() - s;
             const juce::String name = mv.stackLabel() + " [" + modes[mode] + "]";
             if (! checkBuffer (full (*r), name)) ++failures;
-            const bool after = playsAfterDrop (mv.type);
+            const bool after = playsAfterDrop (mv.type) || ringsPastSeam (mv.type);
             const double barSamples = 4.0 * m.samplesPerBeat (sr);
             const double bars = (int) r->length / barSamples;
             const bool lengthOk = after ? ((int) r->length >= clip->audio.getNumSamples() && std::abs (bars - std::round (bars)) < 1.0e-3)
@@ -429,8 +429,9 @@ int main (int argc, char** argv)
         {
             const auto type = (MoveType) t;
             if (type == MoveType::DrumMoves || type == MoveType::Hats || type == MoveType::Riser || type == MoveType::RevCrash
-                || type == MoveType::Impact || type == MoveType::Bitcrush)
-                continue;
+                || type == MoveType::Impact || type == MoveType::Bitcrush || type == MoveType::DrumFill
+                || (type == MoveType::Downlifter && true))
+                continue;   // (noise and drums are full of sharp edges by design; the Downlifter's sub is checked below)
             const auto modes = modeNames (type);
             for (int mode = 0; mode < modes.size(); ++mode)
             {
@@ -450,8 +451,10 @@ int main (int argc, char** argv)
                 for (int ch = 0; ch < 2; ++ch)
                 {
                     const float* a = y.getReadPointer (ch);
+                    const int clipEnd = pad->audio.getNumSamples();
                     for (int i = juce::jmax (3, (int) r->zoneStart - 2000); i < y.getNumSamples(); ++i)
                     {
+                        if (std::abs (i - clipEnd) < 8) continue;   // the test pad itself just stops there
                         const double d = std::abs (a[i] - 3.0 * a[i - 1] + 3.0 * a[i - 2] - a[i - 3]);
                         if (d > 0.02) { ++count; if (d > worst) { worst = d; where = i; } i += 32; }
                     }
@@ -1357,6 +1360,146 @@ int main (int argc, char** argv)
                       << zs2 << "," << ze2 << "," << in2 << ")\n";
             if (! (ok1 && ok2 && ok3)) { std::cout << "FAIL: fitTransition\n"; ++failures; }
         }
+    }
+
+    // ---- TRANSITION MOVES: each does what it says
+    {
+        const double spbT = sr * 60.0 / bpm;
+        // a test signal: a 55 Hz bass + a 440 Hz tone + a 3.5 kHz tone, steady (so any change is the move)
+        auto tones = std::make_shared<ClipData>();
+        tones->sampleRate = sr;
+        tones->audio.setSize (2, (int) (32 * spbT));
+        for (int i = 0; i < tones->audio.getNumSamples(); ++i)
+        {
+            const double t = i / sr, two = juce::MathConstants<double>::twoPi;
+            const float v = (float) (0.25 * std::sin (two * 55.0 * t) + 0.15 * std::sin (two * 440.0 * t) + 0.08 * std::sin (two * 3520.0 * t));
+            tones->audio.setSample (0, i, v);
+            tones->audio.setSample (1, i, v);
+        }
+        // energy in a band (2nd-order filters, run on a copy)
+        auto band = [&] (const juce::AudioBuffer<float>& y, juce::int64 a, juce::int64 b, double lo, double hi)
+        {
+            juce::IIRFilter f1, f2, f3, f4;
+            f1.setCoefficients (lo > 0 ? juce::IIRCoefficients::makeHighPass (sr, lo) : juce::IIRCoefficients::makeAllPass (sr, 1000.0));
+            f2.setCoefficients (lo > 0 ? juce::IIRCoefficients::makeHighPass (sr, lo) : juce::IIRCoefficients::makeAllPass (sr, 1000.0));
+            f3.setCoefficients (hi > 0 ? juce::IIRCoefficients::makeLowPass (sr, hi) : juce::IIRCoefficients::makeAllPass (sr, 1000.0));
+            f4.setCoefficients (hi > 0 ? juce::IIRCoefficients::makeLowPass (sr, hi) : juce::IIRCoefficients::makeAllPass (sr, 1000.0));
+            double acc = 0.0;
+            const auto pre = std::max<juce::int64> (0, a - 4800);
+            for (auto i = pre; i < b; ++i)
+            {
+                const float v = f4.processSingleSampleRaw (f3.processSingleSampleRaw (f2.processSingleSampleRaw (f1.processSingleSampleRaw (y.getSample (0, (int) i)))));
+                if (i >= a) acc += (double) v * v;
+            }
+            return 10.0 * std::log10 (acc / juce::jmax<double> (1.0, (double) (b - a)) + 1.0e-12);
+        };
+        // the dominant frequency (by zero crossings of a band-limited copy)
+        auto pitchOf = [&] (const juce::AudioBuffer<float>& y, int ch, juce::int64 a, juce::int64 b, double lo, double hi)
+        {
+            juce::IIRFilter f1, f2;
+            f1.setCoefficients (juce::IIRCoefficients::makeHighPass (sr, lo));
+            f2.setCoefficients (juce::IIRCoefficients::makeLowPass (sr, hi));
+            int crossings = 0;
+            float prev = 0.0f;
+            for (auto i = a - 2400; i < b; ++i)
+            {
+                const float v = f2.processSingleSampleRaw (f1.processSingleSampleRaw (y.getSample (ch, (int) i)));
+                if (i >= a && prev <= 0.0f && v > 0.0f) ++crossings;
+                prev = v;
+            }
+            return crossings * sr / (double) (b - a);
+        };
+        int moveFails = 0;
+        auto expect = [&] (bool ok, const juce::String& what) { std::cout << (ok ? "  ok    " : "  FAIL  ") << what << "\n"; if (! ok) ++moveFails; };
+        auto with = [&] (std::function<void (DropModel&)> setup)
+        {
+            DropModel m = model;
+            m.music = tones;
+            m.zoneStart = 8.0; m.zoneEnd = 16.0; m.inBeats = 8.0;
+            setup (m);
+            return renderDrop (m, nullptr, 1);
+        };
+        const auto seam = (juce::int64) (16.0 * spbT), beat = (juce::int64) spbT;
+        std::cout << "transition moves:\n";
+
+        {   // Bass Swap: the old low end goes before the seam, the rest is untouched
+            auto r = with ([] (DropModel& m) { Move mv = defaultMove (MoveType::BassSwap); mv.mode = 0; m.moves = { mv }; });
+            const auto y = full (*r);
+            const double lowBefore = band (tones->audio, seam - beat / 4, seam - 200, 0, 90), lowAfter = band (y, seam - beat / 4, seam - 200, 0, 90);
+            const double midBefore = band (tones->audio, seam - beat / 4, seam - 200, 300, 0), midAfter = band (y, seam - beat / 4, seam - 200, 300, 0);
+            expect (lowBefore - lowAfter > 15.0 && std::abs (midBefore - midAfter) < 0.5,
+                    "Bass Swap removes the old low end before the seam (" + juce::String (lowBefore - lowAfter, 1) + " dB) and leaves the rest ("
+                    + juce::String (midAfter - midBefore, 2) + " dB)");
+            auto r2 = with ([] (DropModel& m) { Move mv = defaultMove (MoveType::BassSwap); mv.mode = 1; m.moves = { mv }; });
+            const auto y2 = full (*r2);
+            const double heldBack = band (tones->audio, seam + beat / 4, seam + beat - 400, 0, 90) - band (y2, seam + beat / 4, seam + beat - 400, 0, 90);
+            const double back = std::abs (band (tones->audio, seam + 2 * beat, seam + 3 * beat, 0, 90) - band (y2, seam + 2 * beat, seam + 3 * beat, 0, 90));
+            expect (heldBack > 15.0 && back < 0.5, "Late New Bass holds the new low end back for a beat (" + juce::String (heldBack, 1) + " dB), then it's back ("
+                    + juce::String (back, 2) + " dB off)");
+        }
+        {   // Filter Handoff: dark before the seam, thin after it, back to normal by the end of IN
+            auto r = with ([] (DropModel& m) { m.moves = { defaultMove (MoveType::FilterHandoff) }; });
+            const auto y = full (*r);
+            const double topCut = band (tones->audio, seam - beat / 2, seam - 200, 2000, 0) - band (y, seam - beat / 2, seam - 200, 2000, 0);
+            const double lowCut = band (tones->audio, seam + 200, seam + beat / 2, 0, 90) - band (y, seam + 200, seam + beat / 2, 0, 90);
+            const double atEnd = std::abs (band (tones->audio, seam + 7 * beat, seam + 8 * beat - 2000, 0, 0) - band (y, seam + 7 * beat, seam + 8 * beat - 2000, 0, 0));
+            expect (topCut > 10.0 && lowCut > 10.0 && atEnd < 1.0, "Filter Handoff: low-pass before the seam (top " + juce::String (topCut, 1) + " dB down), high-pass after it (low end "
+                    + juce::String (lowCut, 1) + " dB down), open again by the end of IN");
+        }
+        {   // Stop-Time keep lows: the rest goes, the low end stays
+            auto r = with ([] (DropModel& m) { m.moves = { defaultMove (MoveType::StopTime) }; });
+            const auto y = full (*r);
+            const double hiCut = band (tones->audio, seam - beat, seam - 400, 300, 0) - band (y, seam - beat, seam - 400, 300, 0);
+            const double lowKept = std::abs (band (tones->audio, seam - beat, seam - 400, 0, 90) - band (y, seam - beat, seam - 400, 0, 90));
+            expect (hiCut > 20.0 && lowKept < 1.0, "Stop-Time (Keep Lows) cuts everything else by " + juce::String (hiCut, 1) + " dB, low end within 1 dB");
+        }
+        {   // Echo Out: the music stops a beat before the seam, the echoes carry on after it
+            auto r = with ([] (DropModel& m) { m.moves = { defaultMove (MoveType::EchoOut) }; });
+            const auto music = r->copyOf (RenderResult::Layer::music, 0, r->length);
+            const auto fxl = r->copyOf (RenderResult::Layer::fx, 0, r->length);
+            const double dry = band (music, seam - beat + 800, seam - 200, 0, 0), echoBefore = band (fxl, seam - beat + 800, seam - 200, 0, 0);
+            const double echoAfter = band (fxl, seam + beat / 2, seam + 2 * beat, 0, 0);
+            expect (dry < -60.0 && echoBefore > -30.0 && echoAfter > -40.0,
+                    "Echo Out stops the music (" + juce::String (dry, 0) + " dB) and its echoes ring past the seam (" + juce::String (echoAfter, 1) + " dB)");
+        }
+        {   // Downlifter (sub): a falling pitch after the seam
+            auto r = with ([] (DropModel& m) { Move mv = defaultMove (MoveType::Downlifter); mv.mode = 1; m.moves = { mv }; });
+            const auto fxl = r->copyOf (RenderResult::Layer::fx, 0, r->length);
+            const double f1 = pitchOf (fxl, 0, seam + 2400, seam + beat, 20, 400), f2 = pitchOf (fxl, 0, seam + 4 * beat, seam + 5 * beat, 20, 400);
+            expect (f1 > 1.5 * f2 && f2 > 15.0, "Downlifter (Sub Drop) falls in pitch after the seam (" + juce::String (f1, 0) + " Hz -> " + juce::String (f2, 0) + " Hz)");
+        }
+        {   // Reverse In: the new section's first beat, backwards, right before the seam
+            auto r = with ([] (DropModel& m) { Move mv = defaultMove (MoveType::ReverseIn); mv.mode = 0; m.moves = { mv }; });
+            const auto fxl = r->copyOf (RenderResult::Layer::fx, 0, r->length);
+            double num = 0.0, da = 0.0, db = 0.0;
+            for (juce::int64 i = beat / 2; i < beat - 100; ++i)
+            {
+                const double a = fxl.getSample (0, (int) (seam - beat + i)), b = tones->audio.getSample (0, (int) (seam + beat - 1 - i));
+                num += a * b; da += a * a; db += b * b;
+            }
+            const double corr = num / std::sqrt (da * db + 1.0e-12);
+            expect (corr > 0.9, "Reverse In plays the next beat backwards into the seam (correlation " + juce::String (corr, 3) + ")");
+        }
+        {   // Half-Time keeps the pitch, Tape Slow-Down drops it an octave
+            auto r = with ([] (DropModel& m) { m.moves = { defaultMove (MoveType::HalfTime) }; });
+            auto r2 = with ([] (DropModel& m) { Move mv = defaultMove (MoveType::HalfTime); mv.mode = 2; m.moves = { mv }; });
+            const auto y = full (*r), y2 = full (*r2);
+            const double fHalf = pitchOf (y, 0, seam - 3 * beat, seam - beat, 300, 700), fTape = pitchOf (y2, 0, seam - 2 * beat, seam - beat / 2, 150, 700);
+            expect (std::abs (fHalf - 440.0) < 15.0 && std::abs (fTape - 220.0) < 15.0,
+                    "Half-Time keeps the pitch (" + juce::String (fHalf, 0) + " Hz), Tape Slow-Down drops an octave (" + juce::String (fTape, 0) + " Hz)");
+        }
+        {   // Drum Fill: hits on the 1/16 grid in the last two beats
+            auto r = with ([] (DropModel& m) { m.moves = { defaultMove (MoveType::DrumFill) }; });
+            const auto fxl = r->copyOf (RenderResult::Layer::fx, 0, r->length);
+            int onGrid = 0;
+            for (int k = 0; k < 8; ++k)
+            {
+                const auto p = seam - 2 * beat + k * beat / 4;
+                onGrid += std::abs (fxl.getSample (0, (int) (p + 30))) + std::abs (fxl.getSample (0, (int) (p + 60))) > 1.0e-3f ? 1 : 0;
+            }
+            expect (onGrid >= 7, "Drum Fill plays on the 1/16 grid through the last two beats (" + juce::String (onGrid) + "/8 steps)");
+        }
+        if (moveFails > 0) { std::cout << "FAIL: transition moves\n"; failures += moveFails; }
     }
 
     // ---- SECTION MAP: a synthetic song with known parts

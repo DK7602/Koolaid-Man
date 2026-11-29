@@ -1845,22 +1845,629 @@ namespace
         fadeOutEnd (wet, 0, L, (int) (0.002 * sr) + 1);
         addMatched (fx, wet, n - L, L - L / 6, L / 6, c.refRms * (0.4f + 0.9f * m.knob));
     }
+    //==========================================================================
+    // TRANSITION MOVES
+    //==========================================================================
+
+    /** Zero-phase low-pass (2nd-order Butterworth run forwards and backwards, so -6 dB at fc
+        and no phase shift): x - lowpass(x) is then an exact complementary high-pass, which
+        makes clean crossovers for Bass Swap and Stop-Time. */
+    Buffer zeroPhaseLowpass (const Buffer& in, double sr, double fc)
+    {
+        const int n = in.getNumSamples(), nc = in.getNumChannels();
+        const int pad = juce::jmin (n, (int) (sr / juce::jmax (20.0, fc) * 4.0) + 64);
+        Buffer out (nc, n);
+        const auto co = juce::IIRCoefficients::makeLowPass (sr, juce::jlimit (10.0, sr * 0.45, fc), 1.0 / std::sqrt (2.0));
+        std::vector<float> tmp ((size_t) (n + 2 * pad));
+        for (int ch = 0; ch < nc; ++ch)
+        {
+            const float* x = in.getReadPointer (ch);
+            // mirror-pad both ends so the filter settles before the real audio
+            for (int i = 0; i < pad; ++i) tmp[(size_t) i] = 2.0f * x[0] - x[juce::jmin (n - 1, pad - i)];
+            std::copy (x, x + n, tmp.begin() + pad);
+            for (int i = 0; i < pad; ++i) tmp[(size_t) (pad + n + i)] = 2.0f * x[n - 1] - x[juce::jmax (0, n - 2 - i)];
+            juce::IIRFilter f;
+            f.setCoefficients (co);
+            f.processSamples (tmp.data(), (int) tmp.size());
+            std::reverse (tmp.begin(), tmp.end());
+            f.reset();
+            f.processSamples (tmp.data(), (int) tmp.size());
+            std::reverse (tmp.begin(), tmp.end());
+            std::copy (tmp.begin() + pad, tmp.begin() + pad + n, out.getWritePointer (ch));
+        }
+        return out;
+    }
+
+    /** Time stretch without changing pitch (WSOLA: overlap-add of short windows, each placed
+        where it lines up best with the previous one). ratio > 1 makes it longer. */
+    Buffer timeStretch (const Buffer& in, double sr, double ratio)
+    {
+        const int n = in.getNumSamples(), nc = in.getNumChannels();
+        const int outN = juce::jmax (1, (int) std::llround (n * ratio));
+        Buffer out (nc, outN);
+        out.clear();
+        if (n < 256) return out;
+        const int N = juce::jlimit (256, 4096, (int) (0.040 * sr)) & ~1;   // 40 ms windows
+        const int Hs = N / 2;                                               // 50 % overlap
+        const int tol = N / 4;                                              // search +-10 ms
+        std::vector<float> win ((size_t) N);
+        for (int i = 0; i < N; ++i) win[(size_t) i] = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) i / (float) N);
+        // a mono guide for the alignment
+        std::vector<float> mono ((size_t) n);
+        for (int i = 0; i < n; ++i)
+        {
+            float v = 0.0f;
+            for (int ch = 0; ch < nc; ++ch) v += in.getSample (ch, i);
+            mono[(size_t) i] = v;
+        }
+        auto at = [&] (int i) { return i >= 0 && i < n ? mono[(size_t) i] : 0.0f; };
+        std::vector<float> norm ((size_t) outN, 0.0f);
+        int prevIn = 0;
+        // windows start half a window before the output (and run past its end), so every
+        // output sample is covered by two overlapping windows: no fades at either end
+        for (int k = -1; k * Hs < outN; ++k)
+        {
+            const int outPos = k * Hs;
+            const int nominal = (int) std::llround (outPos / ratio);
+            int best = nominal;
+            if (k > -1)
+            {
+                // the natural continuation of the previous window, and the candidate most like it
+                const int natural = prevIn + Hs;
+                double bestScore = -1.0e300;
+                for (int d = -tol; d <= tol; d += 2)
+                {
+                    const int cand = nominal + d;
+                    if (cand < -N || cand >= n) continue;
+                    double sc = 0.0;
+                    for (int i = 0; i < N; i += 4) sc += (double) at (natural + i) * at (cand + i);
+                    if (sc > bestScore) { bestScore = sc; best = cand; }
+                }
+            }
+            prevIn = best;
+            for (int ch = 0; ch < nc; ++ch)
+            {
+                const float* x = in.getReadPointer (ch);
+                float* y = out.getWritePointer (ch);
+                for (int i = juce::jmax (0, -outPos); i < N && outPos + i < outN; ++i)
+                {
+                    // past the ends of the input: mirror it (so the edges don't fade)
+                    int src = best + i;
+                    if (src < 0) src = juce::jmin (n - 1, -src);
+                    if (src >= n) src = juce::jmax (0, 2 * (n - 1) - src);
+                    y[outPos + i] += x[src] * win[(size_t) i];
+                }
+            }
+            for (int i = juce::jmax (0, -outPos); i < N && outPos + i < outN; ++i) norm[(size_t) (outPos + i)] += win[(size_t) i];
+        }
+        for (int ch = 0; ch < nc; ++ch)
+        {
+            float* y = out.getWritePointer (ch);
+            for (int i = 0; i < outN; ++i) y[i] /= juce::jmax (0.25f, norm[(size_t) i]);
+        }
+        return out;
+    }
+
+    /** Smooth gain step (raised cosine) between 'from' and 'to' over [start, start + len). */
+    void rampGain (Buffer& b, int start, int len, float from, float to)
+    {
+        const int n = b.getNumSamples();
+        for (int ch = 0; ch < b.getNumChannels(); ++ch)
+        {
+            float* d = b.getWritePointer (ch);
+            for (int i = juce::jmax (0, start); i < n; ++i)
+            {
+                const int k = i - start;
+                const float a = k >= len ? 1.0f : 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * (float) k / (float) juce::jmax (1, len));
+                d[i] *= from + (to - from) * a;
+            }
+        }
+    }
+
+    //--------------------------------------------------------------------------
+    /** Filter Handoff: the old section's low-pass closes (or high-pass rises) over the last
+        part before the seam; on the IN part the new section opens up from the other side. */
+    void doFilterHandoff (const Move& m, const MoveContext& c, Buffer& b)
+    {
+        const int n = b.getNumSamples();
+        Move f = defaultMove (MoveType::Filter);
+        f.knob2 = 0.3f;
+        f.curve = m.curve;
+        f.curvePoints = m.curvePoints;
+        const float depth = juce::jlimit (0.0f, 1.0f, m.knob);
+        const float lpKnob = 0.75f - 0.45f * depth;   // 3.5 kHz .. 160 Hz
+        const float hpKnob = 0.25f + 0.45f * depth;   // 110 Hz .. 2.5 kHz
+        if (c.inSide)
+        {
+            if (m.mode == 2) return;
+            // IN: open up from the far side of the seam (mirrored: full at the seam)
+            f.onIn = true;
+            f.mode = m.mode == 0 ? 1 : 0;
+            f.knob = m.mode == 0 ? hpKnob : lpKnob;
+            doFilter (f, c, b);
+            return;
+        }
+        const int L = moveLength (m, c, n);
+        if (L < 256) return;
+        f.mode = m.mode == 1 ? 1 : 0;
+        f.knob = m.mode == 1 ? hpKnob : lpKnob;
+        Buffer part (b.getNumChannels(), L);
+        for (int ch = 0; ch < b.getNumChannels(); ++ch) part.copyFrom (ch, 0, b, ch, n - L, L);
+        const Buffer dry (part);
+        doFilter (f, c, part);
+        crossfadeInto (part, dry, 0, juce::jmin (L / 4, (int) (0.01 * c.sampleRate)));
+        for (int ch = 0; ch < b.getNumChannels(); ++ch) b.copyFrom (ch, n - L, part, ch, 0, L);
+    }
+
+    //--------------------------------------------------------------------------
+    /** Bass Swap: the old section's low end fades out before the seam (Kill Old Bass), the new
+        section's low end is held back and lands on the next beat (Late New Bass), or both. */
+    void doBassSwap (const Move& m, const MoveContext& c, Buffer& b)
+    {
+        const int n = b.getNumSamples();
+        const double fc = bassSwapCrossover (m.knob);
+        // (on the IN part the length is the hold, not the IN part's length)
+        const double beats = c.inSide ? moveLengthBeats (m, c.beatsPerBar, c.bpm()) : regionLen (moveLengthBeats (m, c.beatsPerBar, c.bpm()), c);
+        const int L = juce::jmin (n, toSamples (beats, c));
+        if (L < 64) return;
+        const Buffer low = zeroPhaseLowpass (b, c.sampleRate, fc);
+        const int nc = b.getNumChannels();
+        if (c.inSide)
+        {
+            if (m.mode == 0) return;
+            // the new low end comes in L after the seam, on the beat (a 6 ms fade in)
+            const int fade = (int) (0.006 * c.sampleRate) + 1;
+            for (int ch = 0; ch < nc; ++ch)
+            {
+                float* d = b.getWritePointer (ch);
+                const float* lo = low.getReadPointer (ch);
+                for (int i = 0; i < juce::jmin (n, L + fade); ++i)
+                {
+                    const float g = i < L ? 1.0f : 1.0f - (float) (i - L) / fade;
+                    d[i] -= lo[i] * g;
+                }
+            }
+            return;
+        }
+        if (m.mode == 1) return;
+        // OUT: the old low end eases out across the last L (gone right before the seam)
+        for (int ch = 0; ch < nc; ++ch)
+        {
+            float* d = b.getWritePointer (ch);
+            const float* lo = low.getReadPointer (ch);
+            for (int i = n - L; i < n; ++i)
+            {
+                const float g = (float) shapeCurve (m, (double) (i - (n - L)) / L, 0.5);
+                d[i] -= lo[i] * g;
+            }
+        }
+    }
+
+    //--------------------------------------------------------------------------
+    /** Echo Out: one division of the music (the throw) is echoed in time while the dry music
+        stops; the echoes ring on across the seam into the new section. Returns the echoes from
+        the moment the music stops (= seam - L) to the end of the tail. */
+    Buffer echoOutSignal (const Move& m, const MoveContext& c, int L, int total)
+    {
+        Buffer e (2, juce::jmax (1, total));
+        e.clear();
+        if (c.clip == nullptr || c.dropInClip < 0 || L < 64) return e;
+        const auto throwStart = c.dropInClip - 2 * (juce::int64) L;
+        if (throwStart < 0) return e;
+        // the throw, with 4 ms edges
+        Buffer t (2, L);
+        for (int ch = 0; ch < 2; ++ch)
+            t.copyFrom (ch, 0, *c.clip, juce::jmin (ch, c.clip->getNumChannels() - 1), (int) throwStart, L);
+        const int edge = juce::jmin (L / 4, (int) (0.004 * c.sampleRate) + 1);
+        t.applyGainRamp (0, edge, 0.0f, 1.0f);
+        t.applyGainRamp (L - edge, edge, 1.0f, 0.0f);
+
+        const double fb = 0.35 + 0.5 * m.knob;   // per repeat
+        juce::IIRFilter hp[2], lp[2];
+        double cutoff = m.mode == 2 ? 5000.0 : 11000.0;
+        for (int k = 0; k * L < total; ++k)
+        {
+            const float g = (float) (0.85 * std::pow (fb, k));
+            if (g < 0.003f) break;
+            // each repeat darker (and on tape, a little slower), the low end thinned out
+            cutoff *= m.mode == 2 ? 0.8 : 0.88;
+            const double rate = m.mode == 2 ? std::pow (0.993, k) : 1.0;
+            Buffer rep (2, L);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                hp[ch].setCoefficients (juce::IIRCoefficients::makeHighPass (c.sampleRate, 140.0 + 15.0 * k));
+                lp[ch].setCoefficients (juce::IIRCoefficients::makeLowPass (c.sampleRate, juce::jmax (900.0, cutoff)));
+                hp[ch].reset(); lp[ch].reset();
+                const float* s = t.getReadPointer (ch);
+                float* d = rep.getWritePointer (ch);
+                for (int i = 0; i < L; ++i)
+                    d[i] = lp[ch].processSingleSampleRaw (hp[ch].processSingleSampleRaw (readInterp (s, L, i * rate)));
+            }
+            // (each repeat keeps its own soft edges, also when tape slows it)
+            rep.applyGainRamp (0, edge, 0.0f, 1.0f);
+            rep.applyGainRamp (L - edge, edge, 1.0f, 0.0f);
+            // ping-pong: alternate sides
+            float gl = g, gr = g;
+            if (m.mode == 1) { gl *= (k % 2 == 0) ? 1.0f : 0.35f; gr *= (k % 2 == 0) ? 0.35f : 1.0f; }
+            const int pos = k * L;
+            const int len = juce::jmin (L, total - pos);
+            e.addFrom (0, pos, rep, 0, 0, len, gl);
+            e.addFrom (1, pos, rep, 1, 0, len, gr);
+        }
+        fadeOutEnd (e, 0, total, juce::jmin (total / 4, (int) (0.05 * c.sampleRate)));
+        return e;
+    }
+
+    int echoOutLength (const Move& m, const MoveContext& c)
+    {
+        return toSamples (regionLen (moveLengthBeats (m, c.beatsPerBar, c.bpm()), c), c);
+    }
+
+    void doEchoOut (const Move& m, const MoveContext& c, Buffer& main, Buffer& fx)
+    {
+        const int n = main.getNumSamples();
+        const int L = echoOutLength (m, c);
+        if (L < 64 || 2 * L > n) return;
+        // the music stops one division before the seam (8 ms fade), the echoes take over
+        const int stop = n - L;
+        const int fade = juce::jmin (L / 4, (int) (0.008 * c.sampleRate) + 1);
+        rampGain (main, stop - fade, fade, 1.0f, 0.0f);
+        const auto e = echoOutSignal (m, c, L, L);
+        for (int ch = 0; ch < 2; ++ch)
+            fx.addFrom (ch, stop, e, ch, 0, L);
+    }
+
+    //--------------------------------------------------------------------------
+    /** Reverse In: the first beat (division) of the new section, reversed, rises into the seam
+        over the old section, which ducks under it. */
+    void doReverseIn (const Move& m, const MoveContext& c, Buffer& main, Buffer& fx)
+    {
+        const int n = main.getNumSamples();
+        const int L = moveLength (m, c, n);
+        if (L < 256 || c.clip == nullptr) return;
+        const auto clipN = (juce::int64) c.clip->getNumSamples();
+        juce::int64 from = c.dropInClip;
+        if (from < 0 || from + 256 > clipN)   // no audio after the seam: the build's own last beat
+            from = std::max ((juce::int64) 0, c.zoneStartInClip + n - (juce::int64) L);
+        Buffer r (2, L);
+        r.clear();
+        const int len = (int) std::min ((juce::int64) L, clipN - from);
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            if (len > 0) r.copyFrom (ch, 0, *c.clip, juce::jmin (ch, c.clip->getNumChannels() - 1), (int) from, len);
+            std::reverse (r.getWritePointer (ch), r.getWritePointer (ch) + L);
+        }
+        const double sixteenth = 0.25 * c.samplesPerBeat;
+        for (int i = 0; i < L; ++i)
+        {
+            const double t = (double) i / L;
+            float env = 1.0f;
+            if (m.mode == 0)      env = (float) shapeCurve (m, juce::jmin (1.0, t * 3.0), 1.0);   // a quick fade in
+            else if (m.mode == 1) env = (float) shapeCurve (m, t, 2.2);                           // a slow swell
+            else
+            {
+                // 1/16 gate with 3 ms raised-cosine edges
+                const double ph = std::fmod ((n - L + i) / sixteenth, 1.0) * sixteenth / c.sampleRate;   // seconds into the step
+                const double open = 0.55 * sixteenth / c.sampleRate, edgeS = 0.003;
+                double g = 0.0;
+                if (ph < edgeS)                    g = 0.5 - 0.5 * std::cos (juce::MathConstants<double>::pi * ph / edgeS);
+                else if (ph < open)                g = 1.0;
+                else if (ph < open + edgeS)        g = 0.5 + 0.5 * std::cos (juce::MathConstants<double>::pi * (ph - open) / edgeS);
+                env = (float) g * (float) shapeCurve (m, t, 1.0);
+            }
+            r.setSample (0, i, r.getSample (0, i) * env);
+            r.setSample (1, i, r.getSample (1, i) * env);
+        }
+        fadeOutEnd (r, 0, L, (int) (0.002 * c.sampleRate) + 1);
+        // the old section ducks under it (10 ms ramps)
+        const float duck = 1.0f - 0.75f * m.knob;
+        rampGain (main, n - L, juce::jmin (L / 4, (int) (0.01 * c.sampleRate)), 1.0f, duck);
+        const float level = 0.55f + 0.6f * m.knob;
+        for (int ch = 0; ch < 2; ++ch) fx.addFrom (ch, n - L, r, ch, 0, L, level);
+    }
+
+    //--------------------------------------------------------------------------
+    /** Drum Fill: a fill across the last division before the seam, played with the drums
+        found in your audio (snare, kick / 808, hats), the music ducking under it. */
+    void doDrumFill (const Move& m, const MoveContext& c, Buffer& main, Buffer& fx)
+    {
+        const int n = main.getNumSamples();
+        const int L = moveLength (m, c, n);
+        if (L < 512) return;
+        Buffer fbS, fbH, fbK;
+        const Buffer& snare = snareHit (c, fbS);
+        const Buffer& hat = hatHit (c, fbH, false);
+        const Buffer* kick = nullptr;
+        if (c.drums != nullptr && c.drums->bass.found && c.drums->bass.oneShot.getNumSamples() > 0)
+            kick = &c.drums->bass.oneShot;
+        else
+        {
+            // a short synthesised kick
+            const int kn = (int) (0.25 * c.sampleRate);
+            fbK.setSize (2, kn);
+            for (int i = 0; i < kn; ++i)
+            {
+                const double t = i / c.sampleRate;
+                const double f = 50.0 + 110.0 * std::exp (-t * 35.0);
+                const float v = (float) (std::sin (juce::MathConstants<double>::twoPi * f * t) * std::exp (-t * 9.0));
+                fbK.setSample (0, i, v);
+                fbK.setSample (1, i, v);
+            }
+            kick = &fbK;
+        }
+        const float level = (0.45f + 0.55f * m.knob) * c.refPeak * 0.95f;
+        const double spb = c.samplesPerBeat;
+        const double regionBeats = L / spb;
+        const double start = (double) (n - L);
+        auto at = [&] (double beatInFill) { return (int) std::llround (start + beatInFill * spb); };
+        auto vel = [&] (double beatInFill) { return (float) (0.45 + 0.55 * shapeCurve (m, beatInFill / regionBeats, 1.0)); };
+        const int step16 = (int) (0.25 * spb);
+
+        switch (m.mode)
+        {
+            case 0: // snare run: 1/16s, the last beat in 1/32s, rising
+            {
+                for (double bt = 0.0; bt < regionBeats - 1.0e-6;)
+                {
+                    const double step = regionBeats - bt <= 1.0 + 1.0e-6 ? 0.125 : 0.25;
+                    addHit (fx, snare, at (bt), level * vel (bt), std::pow (2.0, 3.0 * bt / regionBeats / 12.0), (int) (step * spb));
+                    bt += step;
+                }
+                break;
+            }
+            case 1: // kick run: 1/16 kicks climbing in pitch
+            {
+                for (double bt = 0.0; bt < regionBeats - 1.0e-6; bt += 0.25)
+                    addHit (fx, *kick, at (bt), level * vel (bt), std::pow (2.0, 7.0 * bt / regionBeats / 12.0), step16);
+                break;
+            }
+            case 2: // trap fill: 1/16-triplet hat roll, snare flams on the last three 1/16s
+            {
+                for (double bt = 0.0; bt < regionBeats - 1.0e-6; bt += 1.0 / 6.0)
+                    addHit (fx, hat, at (bt), level * 0.55f * vel (bt), 1.0, (int) (spb / 6.0), (std::fmod (bt * 6.0, 2.0) < 1.0 ? -0.3f : 0.3f));
+                for (int k = 3; k >= 1; --k)
+                {
+                    const double bt = regionBeats - 0.25 * k;
+                    if (bt < 0.0) continue;
+                    addHit (fx, snare, at (bt), level * 0.6f, 1.0, step16);
+                    addHit (fx, snare, at (bt) + (int) (0.012 * c.sampleRate), level * vel (bt), 1.0, step16);
+                }
+                break;
+            }
+            default: // tom fill: the snare tuned down in four steps, like toms going round the kit
+            {
+                const double semis[4] = { -2.0, -5.0, -8.0, -12.0 };
+                for (double bt = 0.0; bt < regionBeats - 1.0e-6; bt += 0.25)
+                {
+                    const int group = juce::jlimit (0, 3, (int) (bt / regionBeats * 4.0));
+                    addHit (fx, snare, at (bt), level * vel (bt), std::pow (2.0, semis[group] / 12.0), (int) (0.5 * spb));
+                }
+                break;
+            }
+        }
+        // the music steps back while the fill plays
+        const float duck = 1.0f - 0.45f * m.knob;
+        rampGain (main, n - L, juce::jmin (L / 4, (int) (0.01 * c.sampleRate)), 1.0f, duck);
+    }
+
+    //--------------------------------------------------------------------------
+    /** Half-Time: the first half of the last division, stretched to fill it (same pitch);
+        Double-Time: the division squeezed into half and played twice; Tape Slow-Down: the
+        first half at half speed (an octave down, like a record slowing). */
+    void doHalfTime (const Move& m, const MoveContext& c, Buffer& b)
+    {
+        const int n = b.getNumSamples();
+        const int L = moveLength (m, c, n);
+        if (L < 2048) return;
+        const int nc = b.getNumChannels();
+        Buffer region (nc, L);
+        for (int ch = 0; ch < nc; ++ch) region.copyFrom (ch, 0, b, ch, n - L, L);
+        Buffer wet (nc, L);
+        wet.clear();
+        if (m.mode == 0)
+        {
+            Buffer half (nc, L / 2);
+            for (int ch = 0; ch < nc; ++ch) half.copyFrom (ch, 0, region, ch, 0, L / 2);
+            auto s = timeStretch (half, c.sampleRate, (double) L / (L / 2));
+            for (int ch = 0; ch < nc; ++ch) wet.copyFrom (ch, 0, s, ch, 0, juce::jmin (L, s.getNumSamples()));
+        }
+        else if (m.mode == 1)
+        {
+            auto s = timeStretch (region, c.sampleRate, 0.5);
+            const int h = juce::jmin (L / 2, s.getNumSamples());
+            // two passes; the second starts a few ms early and crossfades over the end of the first
+            const int xf = juce::jmin (h / 8, (int) (0.006 * c.sampleRate) + 1);
+            for (int ch = 0; ch < nc; ++ch)
+            {
+                wet.copyFrom (ch, 0, s, ch, 0, h);
+                const float* src = s.getReadPointer (ch);
+                float* d = wet.getWritePointer (ch);
+                const int start2 = h - xf;
+                for (int i = 0; start2 + i < L && i < h; ++i)
+                {
+                    if (i < xf)
+                    {
+                        const float a = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * (float) i / (float) xf);
+                        d[start2 + i] = d[start2 + i] * (1.0f - a) + src[i] * a;
+                    }
+                    else
+                        d[start2 + i] = src[i];
+                }
+                // (the very end: the last few ms of the pass again, so the region stays full)
+                for (int i = 2 * h - xf; i < L; ++i) d[i] = src[juce::jmin (h - 1, i - (h - xf))];
+            }
+        }
+        else
+        {
+            for (int ch = 0; ch < nc; ++ch)
+            {
+                const float* x = region.getReadPointer (ch);
+                float* y = wet.getWritePointer (ch);
+                for (int i = 0; i < L; ++i) y[i] = readInterp (x, L, i * 0.5);
+            }
+        }
+        const float mix = juce::jlimit (0.0f, 1.0f, m.knob);
+        for (int ch = 0; ch < nc; ++ch)
+        {
+            float* d = b.getWritePointer (ch, n - L);
+            const float* w = wet.getReadPointer (ch);
+            for (int i = 0; i < L; ++i) d[i] += (w[i] - d[i]) * mix;
+        }
+        // ease in from the untouched audio
+        const int xin = juce::jmin (L / 8, (int) (0.006 * c.sampleRate) + 1);
+        for (int ch = 0; ch < nc; ++ch)
+        {
+            float* d = b.getWritePointer (ch, n - L);
+            const float* o = region.getReadPointer (ch);
+            for (int i = 0; i < xin; ++i)
+            {
+                const float a = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * (float) i / (float) xin);
+                d[i] = o[i] + (d[i] - o[i]) * a;
+            }
+        }
+    }
+
+    //--------------------------------------------------------------------------
+    /** Stop-Time: right before the seam everything drops away except one part: the low end,
+        the top, the vocal (the centre's middle band), or just the drum hits. */
+    void doStopTime (const Move& m, const MoveContext& c, Buffer& b)
+    {
+        const int n = b.getNumSamples();
+        const int L = moveLength (m, c, n);
+        if (L < 256) return;
+        const int nc = b.getNumChannels();
+        Buffer region (nc, L);
+        for (int ch = 0; ch < nc; ++ch) region.copyFrom (ch, 0, b, ch, n - L, L);
+        Buffer kept (nc, L);
+        const double sr = c.sampleRate;
+        if (m.mode == 0)
+            kept = zeroPhaseLowpass (region, sr, 160.0);
+        else if (m.mode == 1)
+        {
+            kept.makeCopyOf (region);
+            const auto lo = zeroPhaseLowpass (region, sr, 2500.0);
+            for (int ch = 0; ch < nc; ++ch) kept.addFrom (ch, 0, lo, ch, 0, L, -1.0f);
+        }
+        else if (m.mode == 2)
+        {
+            // the vocal: the centre (mid) between 250 Hz and 4 kHz
+            Buffer mid (1, L);
+            for (int i = 0; i < L; ++i) mid.setSample (0, i, 0.5f * (region.getSample (0, i) + region.getSample (juce::jmin (1, nc - 1), i)));
+            const auto hi = zeroPhaseLowpass (mid, sr, 4000.0), lo = zeroPhaseLowpass (mid, sr, 250.0);
+            for (int ch = 0; ch < nc; ++ch)
+                for (int i = 0; i < L; ++i) kept.setSample (ch, i, hi.getSample (0, i) - lo.getSample (0, i));
+        }
+        else
+        {
+            // only the drum hits (the detected onsets, each ringing for a 1/16)
+            std::vector<float> env ((size_t) L, 0.0f);
+            const auto from = c.zoneStartInClip + (n - L);
+            const double tau = 0.06 * sr;
+            const int atk = (int) (0.001 * sr) + 1;
+            if (c.drums != nullptr)
+                for (auto* set : { &c.drums->snare.onsets, &c.drums->bass.onsets, &c.drums->hats.onsets })
+                    for (auto s : *set)
+                    {
+                        const auto h = s - from;
+                        if (h < -atk || h >= L) continue;
+                        for (int i = juce::jmax (0, (int) h - atk); i < L; ++i)
+                        {
+                            const double dt = i - (double) h;
+                            const float v = dt < 0 ? (float) (1.0 + dt / atk) : (float) std::exp (-dt / tau);
+                            if (v < 0.005f) break;
+                            env[(size_t) i] = juce::jmax (env[(size_t) i], v);
+                        }
+                    }
+            for (int ch = 0; ch < nc; ++ch)
+                for (int i = 0; i < L; ++i) kept.setSample (ch, i, region.getSample (ch, i) * env[(size_t) i]);
+        }
+        const float depth = juce::jlimit (0.0f, 1.0f, m.knob);
+        const int fade = juce::jmin (L / 4, (int) (0.008 * sr) + 1);
+        for (int ch = 0; ch < nc; ++ch)
+        {
+            float* d = b.getWritePointer (ch, n - L);
+            for (int i = 0; i < L; ++i)
+            {
+                const float a = i < fade ? 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * (float) i / (float) fade) : 1.0f;
+                const float target = region.getSample (ch, i) + (kept.getSample (ch, i) - region.getSample (ch, i)) * depth;
+                d[i] = region.getSample (ch, i) + (target - region.getSample (ch, i)) * a;
+            }
+        }
+    }
+
+    //--------------------------------------------------------------------------
+    /** Downlifter (after the seam): falling filtered noise, a sub dropping in pitch, or both. */
+    void renderDownlifter (const Move& m, const MoveContext& c, Buffer& post, int T)
+    {
+        const double sr = c.sampleRate;
+        Buffer layer (2, T);
+        layer.clear();
+        const double f0 = c.rootHz (55.0, 55.0) * 2.0;   // the sub starts an octave above the root
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            juce::Random rng ((juce::int64) m.seed * 31 + ch * 7 + 3);
+            Svf bp;
+            juce::IIRFilter hp;
+            hp.setCoefficients (juce::IIRCoefficients::makeHighPass (sr, 90.0));
+            double phase = 0.0;
+            float* d = layer.getWritePointer (ch);
+            const int atk = (int) (0.004 * sr) + 1;
+            for (int i = 0; i < T; ++i)
+            {
+                const double t = (double) i / T;
+                const float env = (float) (1.0 - shapeCurve (m, t, 0.55)) * (i < atk ? (float) i / atk : 1.0f);
+                float v = 0.0f;
+                if (m.mode != 1)
+                {
+                    if ((i & 15) == 0) bp.set (sr, 9000.0 * std::pow (200.0 / 9000.0, std::pow (t, 0.7)), 1.1);
+                    float l, b, h;
+                    bp.process (rng.nextFloat() * 2.0f - 1.0f, l, b, h);
+                    v += hp.processSingleSampleRaw (b * 2.0f) * (m.mode == 2 ? 0.7f : 1.0f);
+                }
+                if (m.mode != 0)
+                {
+                    const double f = f0 * std::pow (0.25, std::pow (t, 0.8));   // two octaves down
+                    phase += f / sr;
+                    v += (float) std::sin (juce::MathConstants<double>::twoPi * phase) * (m.mode == 2 ? 0.8f : 1.0f);
+                }
+                d[i] = v * env;
+            }
+        }
+        fadeOutEnd (layer, 0, T, (int) (0.01 * sr) + 1);
+        addMatched (post, layer, 0, 0, juce::jmax (1, T / 4), c.refRms * (0.35f + 0.75f * m.knob));
+    }
 }
 
 //==============================================================================
 double afterDropTailBeats (const Move& m, double bpb, double bpm)
 {
+    if (m.type == MoveType::EchoOut)   // the echoes ring on for 1 to 4 bars, with the feedback
+        return bpb * (1.0 + 3.0 * juce::jlimit (0.0f, 1.0f, m.knob));
     const double beats = moveLengthBeats (m, bpb, bpm);
     return m.type == MoveType::Impact ? juce::jmax (bpb, beats) : juce::jmax (bpb * 0.5, beats);
 }
 
 void renderAfterDrop (const Move& m, const MoveContext& c, Buffer& post)
 {
-    if (! m.enabled || ! playsAfterDrop (m.type)) return;
+    if (! m.enabled || ! (playsAfterDrop (m.type) || ringsPastSeam (m.type))) return;
     const double sr = c.sampleRate;
     const double tailBeats = c.lengthOverride >= 0.0 ? c.lengthOverride : afterDropTailBeats (m, c.beatsPerBar, c.bpm());
     const int T = juce::jmin (post.getNumSamples(), (int) std::llround (tailBeats * c.samplesPerBeat));
     if (T < 256) return;
+    if (m.type == MoveType::EchoOut)
+    {
+        // the echoes after the seam (the ones before it were added by applyMove)
+        const int L = echoOutLength (m, c);
+        if (L < 64) return;
+        const auto e = echoOutSignal (m, c, L, L + T);
+        for (int ch = 0; ch < 2; ++ch) post.addFrom (ch, 0, e, ch, L, T, 0.85f);   // a touch under the new section
+        return;
+    }
+    if (m.type == MoveType::Downlifter && c.userSample == nullptr)
+    {
+        renderDownlifter (m, c, post, T);
+        return;
+    }
     const float level = 0.45f + 0.65f * m.knob;
     const int firstHalfSec = juce::jmin (T, (int) (0.5 * sr));
 
@@ -2001,7 +2608,15 @@ std::pair<double, double> moveRegion (const Move& m, double Z, double bpb, doubl
         case MoveType::Bass808:   return last (m.mode == 0 ? bpb * 0.5 : bpb);
         case MoveType::Hats:      return last (4.0 * bpb);
         case MoveType::Impact:
-        case MoveType::Boom:      return { 0.0, afterDropTailBeats (m, bpb, bpm) };
+        case MoveType::Boom:
+        case MoveType::Downlifter: return { 0.0, afterDropTailBeats (m, bpb, bpm) };
+        case MoveType::FilterHandoff:
+        case MoveType::BassSwap:
+        case MoveType::ReverseIn:
+        case MoveType::DrumFill:
+        case MoveType::HalfTime:
+        case MoveType::StopTime:  return last (L);
+        case MoveType::EchoOut:   return last (2.0 * L);
         default:                  return last (Z);   // chops, pitch, filter, atmos, pump: the whole build
     }
 }
@@ -2039,8 +2654,16 @@ void applyMove (const Move& m, const MoveContext& c, Buffer& main, Buffer& fx)
             doVinyl (m, c, main, &fx, true);   // the brake's crackle goes to the fx layer
             break;
         case MoveType::PreVerb:   doPreVerb (m, c, fx); break;
+        case MoveType::FilterHandoff: doFilterHandoff (m, c, main); if (fxLive) doFilterHandoff (m, c, fx); break;
+        case MoveType::BassSwap:  doBassSwap (m, c, main); break;
+        case MoveType::EchoOut:   doEchoOut (m, c, main, fx); break;
+        case MoveType::ReverseIn: doReverseIn (m, c, main, fx); break;
+        case MoveType::DrumFill:  doDrumFill (m, c, main, fx); break;
+        case MoveType::HalfTime:  doHalfTime (m, c, main); if (fxLive) doHalfTime (m, c, fx); break;
+        case MoveType::StopTime:  doStopTime (m, c, main); if (fxLive) doStopTime (m, c, fx); break;
         case MoveType::Impact:
-        case MoveType::Boom:      break;   // rendered after the drop (renderAfterDrop)
+        case MoveType::Boom:
+        case MoveType::Downlifter: break;   // rendered after the drop (renderAfterDrop)
         default: break;
     }
 }
