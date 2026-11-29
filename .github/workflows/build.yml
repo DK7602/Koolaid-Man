@@ -83,27 +83,55 @@ jobs:
   linux-tests:
     name: Linux build + tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
+      # The build packages are cached between runs (keyed on the runner image), so most runs
+      # don't need Ubuntu's package servers at all; when they do, several mirrors are tried in turn.
+      - name: Package cache key
+        id: aptkey
+        run: echo "key=apt-debs-v2-${ImageOS:-ubuntu24}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - name: Restore cached packages
+        id: aptcache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/apt-debs
+          key: ${{ steps.aptkey.outputs.key }}
       - name: Install dependencies
-        timeout-minutes: 15
+        timeout-minutes: 30
         run: |
-          # Ubuntu mirrors sometimes stall: try the runner's existing package index first,
-          # then refresh it, each attempt capped at 3 minutes, retrying instead of hanging
           PKGS="libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev libxcomposite-dev libfreetype-dev libfontconfig1-dev libgl1-mesa-dev xvfb ninja-build"
-          APT="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60"
-          for attempt in 1 2 3; do
-            if [ "$attempt" -gt 1 ]; then
-              # fall back from GitHub's Azure mirror to Ubuntu's own archive
-              printf 'http://archive.ubuntu.com/ubuntu\tpriority:1\nhttp://us.archive.ubuntu.com/ubuntu\tpriority:2\n' | sudo tee /etc/apt/apt-mirrors.txt > /dev/null
-              sudo sed -i 's#http://azure.archive.ubuntu.com/ubuntu#http://archive.ubuntu.com/ubuntu#g' /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
-              sudo timeout 180 apt-get $APT update || true
+          mkdir -p ~/apt-debs/partial
+          # downloads go to (and are read from) the cached folder
+          APT="-o Dir::Cache::Archives=$HOME/apt-debs -o APT::Keep-Downloaded-Packages=true -o Binary::apt-get::APT::Keep-Downloaded-Packages=true -o APT::Sandbox::User=root"
+          APT="$APT -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o DPkg::Lock::Timeout=60"
+          # 1) everything already cached: install without touching the network
+          if sudo apt-get $APT install -y --no-install-recommends --no-download $PKGS; then echo "installed from the cache"; exit 0; fi
+          # 2) download what's missing, trying one mirror after another (the runner's own list first)
+          sudo cp /etc/apt/apt-mirrors.txt /tmp/apt-mirrors.orig 2>/dev/null || true
+          for mirror in default http://mirrors.edge.kernel.org/ubuntu http://azure.archive.ubuntu.com/ubuntu \
+                        http://us.archive.ubuntu.com/ubuntu http://archive.ubuntu.com/ubuntu http://mirror.math.princeton.edu/pub/ubuntu; do
+            if [ "$mirror" != default ]; then
+              printf '%s\tpriority:1\n' "$mirror" | sudo tee /etc/apt/apt-mirrors.txt > /dev/null
             fi
-            if sudo timeout 150 apt-get $APT install -y --no-install-recommends $PKGS; then exit 0; fi
-            echo "attempt $attempt failed, retrying"; sleep 10
+            echo "== trying $mirror"
+            if sudo timeout 90 apt-get $APT install -y --no-install-recommends $PKGS; then echo "installed via $mirror"; exit 0; fi
+            # the package lists themselves may be stale: refresh them from this mirror and try once more
+            if sudo timeout 90 apt-get $APT update && sudo timeout 90 apt-get $APT install -y --no-install-recommends $PKGS; then
+              echo "installed via $mirror (after refreshing the lists)"; exit 0
+            fi
+            sleep 5
           done
           exit 1
+      - name: Keep the packages for next time
+        if: steps.aptcache.outputs.cache-hit != 'true'
+        run: sudo chown -R "$USER" ~/apt-debs && rm -rf ~/apt-debs/partial ~/apt-debs/lock && ls ~/apt-debs | head -50
+      - name: Save cached packages
+        if: steps.aptcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/apt-debs
+          key: ${{ steps.aptkey.outputs.key }}
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DKOOLAID_BUILD_TESTS=ON
       - name: Build
