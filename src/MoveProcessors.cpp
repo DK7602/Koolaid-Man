@@ -2423,6 +2423,11 @@ namespace
 }
 
 //==============================================================================
+Buffer timeStretched (const Buffer& in, double sr, double ratio) { return timeStretch (in, sr, ratio); }
+void pitchShifted (Buffer& b, double sr, double semis) { pitchShiftHQ (b, sr, [semis] (int) { return semis; }); }
+Buffer zeroPhaseLowpassed (const Buffer& in, double sr, double fc) { return zeroPhaseLowpass (in, sr, fc); }
+
+//==============================================================================
 double afterDropTailBeats (const Move& m, double bpb, double bpm)
 {
     if (m.type == MoveType::EchoOut)   // the echoes ring on for 1 to 4 bars, with the feedback

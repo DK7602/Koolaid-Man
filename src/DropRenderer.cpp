@@ -490,11 +490,144 @@ static bool sameContext (const ZoneCache::Entry& e, const DropModel& model, cons
     return true;
 }
 
+struct ZoneCache::SongBCache
+{
+    // B tempo / key matched
+    ClipPtr bIn; double ratio = 0.0; int semis = 0; double sr = 0.0;
+    std::shared_ptr<juce::AudioBuffer<float>> matched;
+    // the song with B spliced in
+    ClipPtr aIn; const void* matchedFor = nullptr; juce::int64 seam = -1, zs = -1, start = -1; int blend = -1;
+    bool autoGain = true; float gainDb = 0.0f;
+    ClipPtr spliced;
+};
+
 ZoneCache::ZoneCache() = default;
 ZoneCache::~ZoneCache() = default;
 
+/** SONG B: the song up to the switching transition's seam, then song B (tempo matched to the
+    song, key shifted, loudness matched), from the beat of B that lands on the seam. With the
+    blend on, the bars of B before that beat come in under the OUT part (high-passed, so the
+    low end stays the old song's until the seam). Null if B isn't switched to. */
+static ClipPtr songWithB (const DropModel& model, ZoneCache* cache)
+{
+    const auto& b = model.songB;
+    if (! b.active() || model.music == nullptr || b.clip == nullptr || b.clip->audio.getNumSamples() < 1024) return nullptr;
+    double zoneStart = -1.0, zoneEnd = -1.0;
+    if (b.atTransition == model.transitionId) { zoneStart = model.zoneStart; zoneEnd = model.zoneEnd; }
+    for (auto& t : model.others) if (t.id == b.atTransition) { zoneStart = t.zoneStart; zoneEnd = t.zoneEnd; }
+    if (zoneEnd < 0.0) return nullptr;
+
+    const auto& A = model.music->audio;
+    const double sr = model.music->sampleRate, spb = model.samplesPerBeat (sr);
+    const auto seam = juce::jlimit<juce::int64> (0, A.getNumSamples(), (juce::int64) std::llround (zoneEnd * spb));
+    const auto zs = juce::jlimit<juce::int64> (0, seam, (juce::int64) std::llround (zoneStart * spb));
+    const double ratio = b.bpm > 1.0 ? b.bpm / model.bpm : 1.0;
+
+    ZoneCache local;
+    ZoneCache* c = cache != nullptr ? cache : &local;
+    if (c->songB == nullptr) c->songB = std::make_unique<ZoneCache::SongBCache>();
+    auto& bc = *c->songB;
+
+    if (bc.matched == nullptr || bc.bIn != b.clip || bc.ratio != ratio || bc.semis != b.semitones || bc.sr != sr)
+    {
+        auto m = std::make_shared<juce::AudioBuffer<float>>();
+        m->makeCopyOf (b.clip->audio);
+        if (std::abs (ratio - 1.0) > 1.0e-4)
+            *m = timeStretched (*m, sr, ratio);
+        if (juce::Thread::currentThreadShouldExit()) return nullptr;
+        if (b.semitones != 0)
+            pitchShifted (*m, sr, (double) b.semitones);
+        if (juce::Thread::currentThreadShouldExit()) return nullptr;
+        bc.matched = m;
+        bc.bIn = b.clip; bc.ratio = ratio; bc.semis = b.semitones; bc.sr = sr;
+        bc.spliced = nullptr;
+    }
+    const auto& Bm = *bc.matched;
+    const auto start = juce::jlimit<juce::int64> (0, juce::jmax (0, Bm.getNumSamples() - 1), (juce::int64) std::llround (b.startBeat * spb));
+    if (bc.spliced != nullptr && bc.aIn == model.music && bc.matchedFor == bc.matched.get() && bc.seam == seam && bc.zs == zs
+        && bc.start == start && bc.blend == b.blend && bc.autoGain == b.autoGain && bc.gainDb == b.gainDb)
+        return bc.spliced;
+
+    // loudness: B's first 8 bars after the landing vs the song's 8 bars before the seam
+    float g = juce::Decibels::decibelsToGain (b.gainDb);
+    if (b.autoGain)
+    {
+        const int win = (int) (8.0 * model.beatsPerBar() * spb);
+        auto rms = [] (const juce::AudioBuffer<float>& x, juce::int64 from, int len)
+        {
+            from = juce::jlimit<juce::int64> (0, x.getNumSamples(), from);
+            len = (int) juce::jmin<juce::int64> (len, x.getNumSamples() - from);
+            double acc = 0.0;
+            for (int ch = 0; ch < x.getNumChannels(); ++ch)
+                for (int i = 0; i < len; ++i) acc += (double) x.getSample (ch, (int) from + i) * x.getSample (ch, (int) from + i);
+            return len > 0 ? std::sqrt (acc / (len * x.getNumChannels())) : 0.0;
+        };
+        const double ra = rms (A, seam - win, win), rb = rms (Bm, start, win);
+        if (ra > 1.0e-5 && rb > 1.0e-5) g *= (float) juce::jlimit (0.25, 4.0, ra / rb);
+    }
+
+    const auto bLen = (juce::int64) Bm.getNumSamples() - start;
+    auto out = std::make_shared<ClipData>();
+    out->sampleRate = sr;
+    out->name = model.music->name + " > " + b.clip->name;
+    out->audio.setSize (2, (int) (seam + bLen));
+    out->audio.clear();
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        out->audio.copyFrom (ch, 0, A, juce::jmin (ch, A.getNumChannels() - 1), 0, (int) seam);
+        out->audio.addFrom (ch, (int) seam, Bm, juce::jmin (ch, Bm.getNumChannels() - 1), (int) start, (int) bLen, g);
+    }
+    if (b.blend == 1)
+    {
+        // B's bars before the landing come in under the OUT part, high-passed (250 Hz)
+        const int pre = (int) juce::jmin (seam - zs, start);
+        if (pre > 64)
+        {
+            juce::AudioBuffer<float> p (2, pre);
+            for (int ch = 0; ch < 2; ++ch) p.copyFrom (ch, 0, Bm, juce::jmin (ch, Bm.getNumChannels() - 1), (int) (start - pre), pre);
+            const auto lo = zeroPhaseLowpassed (p, sr, 250.0);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                auto* d = out->audio.getWritePointer (ch, (int) (seam - pre));
+                for (int i = 0; i < pre; ++i)
+                {
+                    const float t = (float) i / (float) pre;
+                    const float w = t * t * (3.0f - 2.0f * t);
+                    d[i] += (p.getSample (ch, i) - lo.getSample (ch, i)) * g * w;
+                }
+            }
+        }
+    }
+    bc.aIn = model.music; bc.matchedFor = bc.matched.get(); bc.seam = seam; bc.zs = zs; bc.start = start;
+    bc.blend = b.blend; bc.autoGain = b.autoGain; bc.gainDb = b.gainDb;
+    bc.spliced = out;
+    return out;
+}
+
 ResultPtr renderDrop (const DropModel& model, AnalysisPtr analysis, int version, ZoneCache* cache)
 {
+    // SONG B: render the song with B spliced in after its seam (the transitions work on it as usual)
+    if (model.songB.active() && model.music != nullptr)
+    {
+        if (auto withB = songWithB (model, cache))
+        {
+            DropModel m2 = model;
+            m2.music = withB;
+            m2.songB = {};
+            auto r = std::const_pointer_cast<RenderResult> (renderDrop (m2, analysis, version, cache));
+            r->played = withB;
+            r->source = model.music;   // (the result still answers to the song you loaded)
+            if (r->base != nullptr)
+            {
+                auto base = std::const_pointer_cast<RenderResult> (r->base);
+                base->played = withB;
+                base->source = model.music;
+            }
+            return r;
+        }
+        if (juce::Thread::currentThreadShouldExit()) return std::make_shared<RenderResult>();
+    }
+
     auto res = std::make_shared<RenderResult>();
     res->version = version;
     res->analysis = analysis;

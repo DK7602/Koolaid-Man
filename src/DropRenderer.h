@@ -18,6 +18,8 @@ struct RenderResult
     enum class Layer { mix, fx, music };
 
     ClipPtr source;                     // the untouched clip (for A/B and display)
+    ClipPtr played;                     // SONG B: the clip with song B spliced in after its seam (else null)
+    const juce::AudioBuffer<float>& untouched() const { return (played != nullptr ? played : source)->audio; }
     juce::AudioBuffer<float> mix;       // [regionStart, length): processed music + fx layer
     juce::AudioBuffer<float> fx;        // [regionStart, length): fx layer only
     juce::AudioBuffer<float> music;     // [regionStart, length): processed music only (stems)
@@ -29,8 +31,9 @@ struct RenderResult
         if (p < 0 || p >= length) return 0.0f;
         if (p < regionStart)
         {
-            if (layer == Layer::fx || source == nullptr || p >= source->audio.getNumSamples()) return 0.0f;
-            return source->audio.getSample (juce::jmin (ch, source->audio.getNumChannels() - 1), (int) p);
+            const auto* src = played != nullptr ? played.get() : source.get();
+            if (layer == Layer::fx || src == nullptr || p >= src->audio.getNumSamples()) return 0.0f;
+            return src->audio.getSample (juce::jmin (ch, src->audio.getNumChannels() - 1), (int) p);
         }
         const auto& b = layer == Layer::mix ? mix : (layer == Layer::fx ? fx : music);
         const auto i = p - regionStart;
@@ -93,6 +96,8 @@ struct ZoneCache
     struct Entry;
     std::vector<std::unique_ptr<Entry>> entries;
     juce::uint32 clock = 0;
+    struct SongBCache;                  // the tempo / key matched song B, and the song with it spliced in
+    std::unique_ptr<SongBCache> songB;
 };
 
 /** Renders a DropModel (every transition in it) into a RenderResult. Thread-safe as long as

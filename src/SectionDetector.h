@@ -11,4 +11,7 @@ namespace km
 std::vector<Section> detectSections (const juce::AudioBuffer<float>& audio, double sampleRate, double samplesPerBeat,
                                      double beatsPerBar, const DrumAnalysis* drums);
 
+/** The tempo (BPM, 70-180) from how the onsets repeat; 0 if it can't tell. */
+double estimateTempo (const juce::AudioBuffer<float>& audio, double sampleRate);
+
 } // namespace km

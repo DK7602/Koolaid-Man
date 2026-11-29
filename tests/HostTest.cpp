@@ -1164,6 +1164,59 @@ public:
                 q.setPlayHead (nullptr);
             }
 
+            // SONG B: load a second song, switch into it on the drop, save / reload, remove
+            {
+                q.selectTransition (first);
+                auto bFile = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("koolaid-songb", ".wav");
+                {
+                    // the test beat, a tone on top, at 140 BPM (resampled from the 130 BPM loop)
+                    juce::AudioFormatManager fm;
+                    fm.registerBasicFormats();
+                    std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (wav));
+                    juce::AudioBuffer<float> src (2, (int) rd->lengthInSamples);
+                    rd->read (&src, 0, src.getNumSamples(), 0, true, true);
+                    const double speed = 140.0 / 130.0;
+                    juce::AudioBuffer<float> outB (2, (int) (src.getNumSamples() / speed));
+                    for (int ch = 0; ch < 2; ++ch)
+                        for (int i = 0; i < outB.getNumSamples(); ++i)
+                        {
+                            const double pos = i * speed;
+                            const int i0 = (int) pos;
+                            const float f = (float) (pos - i0);
+                            const float v = src.getSample (ch, i0) * (1.0f - f) + src.getSample (ch, juce::jmin (src.getNumSamples() - 1, i0 + 1)) * f;
+                            outB.setSample (ch, i, v + 0.1f * (float) std::sin (juce::MathConstants<double>::twoPi * 523.25 * i / sr));
+                        }
+                    juce::WavAudioFormat wf;
+                    std::unique_ptr<juce::OutputStream> os = bFile.createOutputStream();
+                    auto opts = juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (24);
+                    if (auto wr = wf.createWriterFor (os, opts))
+                        wr->writeFromAudioSampleBuffer (outB, 0, outB.getNumSamples());
+                }
+                juce::String errB;
+                check (q.loadSongB (bFile, errB), "Song B loaded " + errB);
+                check (std::abs (q.getModel().songB.bpm - 140.0) < 0.6, "Song B's tempo detected: " + juce::String (q.getModel().songB.bpm, 2) + " BPM (140)");
+                check (q.getModel().songB.atTransition == first, "the edited transition switches into Song B");
+                waitForRender (q);
+                auto rb = q.getResult();
+                check (rb != nullptr && rb->played != nullptr && rb->length > (juce::int64) (40.0 * spb),
+                       "the render goes on into Song B after the drop (" + juce::String (rb != nullptr ? rb->length / spb : 0.0, 1) + " beats)");
+                juce::MemoryBlock mbB;
+                q.getStateInformation (mbB);
+                KoolaidProcessor q4;
+                q4.setRateAndBufferSizeDetails (sr, 512);
+                q4.prepareToPlay (sr, 512);
+                q4.setStateInformation (mbB.getData(), (int) mbB.getSize());
+                check (q4.hasSongB() && q4.getModel().songB.sameSound (q.getModel().songB) == false   // (a reloaded clip is a new object)
+                       && std::abs (q4.getModel().songB.bpm - q.getModel().songB.bpm) < 1.0e-9 && q4.getModel().songB.atTransition == first,
+                       "Song B and its settings are saved with the project");
+                waitForRender (q4);
+                check (q4.getResult() != nullptr && q4.getResult()->played != nullptr, "the reloaded project switches into Song B too");
+                q.clearSongB();
+                waitForRender (q);
+                check (! q.hasSongB() && q.getResult() != nullptr && q.getResult()->played == nullptr, "Song B removed: the song is back to itself");
+                bFile.deleteFile();
+            }
+
             q.selectTransition (first);
             // removing the edited transition selects the other one
             q.removeTransition (q.getActiveTransitionId());

@@ -301,6 +301,31 @@ void TransitionView::paint (juce::Graphics& g)
         }
     }
 
+    // SONG B: from its seam on, the song is song B
+    if (m.songB.active())
+        for (auto& t : transitions)
+            if (t.id == m.songB.atTransition)
+            {
+                const float x = beatToX (t.zoneEnd);
+                const juce::Rectangle<float> rb (x, songTop, song.getRight() - x, songBottom - songTop);
+                g.setColour (col::lime.withAlpha (0.10f));
+                g.fillRect (rb);
+                g.setColour (col::lime.withAlpha (0.7f));
+                g.fillRect (rb.withHeight (3.0f).withY (songBottom - 3.0f));
+                const juce::String label = "SONG B: " + proc.songBName();
+                const auto f = sk.bold (14.0f);
+                const float w = juce::jmin (rb.getWidth() - 8.0f, juce::GlyphArrangement::getStringWidth (f, label) + 20.0f);
+                if (w > 60.0f)
+                {
+                    const juce::Rectangle<float> chip (rb.getRight() - w - 4.0f, songBottom - 24.0f, w, 18.0f);
+                    g.setColour (col::lime.darker (0.5f).withAlpha (0.9f));
+                    g.fillRoundedRectangle (chip, 9.0f);
+                    g.setFont (f);
+                    g.setColour (juce::Colours::white);
+                    g.drawFittedText (label, chip.reduced (8.0f, 0.0f).toNearestInt(), juce::Justification::centred, 1, 0.7f);
+                }
+            }
+
     // playhead (in sync, or the local preview)
     {
         const auto r = proc.getResult();
@@ -680,8 +705,10 @@ void TransitionView::showKindMenu()
     menu.addSectionHeader ("START OVER WITH ITS MOVES");
     for (int k = 0; k < km::numTransitionKinds; ++k)
         menu.addItem (11 + k, km::transitionKindNames()[k] + " + its starting moves");
+    addSongBMenu (menu);
     menu.showMenuAsync (menuOptionsFor (this), [this] (int r)
     {
+        if (r >= 50) { handleSongBItem (r); return; }
         if (r >= 1 && r <= km::numTransitionKinds) proc.setTransitionKind ((km::TransitionKind) (r - 1), false);
         else if (r >= 11 && r < 11 + km::numTransitionKinds) proc.setTransitionKind ((km::TransitionKind) (r - 11), true);
         else return;
@@ -813,4 +840,107 @@ void TransitionView::showTemplatesMenu()
         proc.applyTransitionTemplate (list[(size_t) r - 1]);
         songChanged();
     });
+}
+
+//==============================================================================
+void TransitionView::addSongBMenu (juce::PopupMenu& menu)
+{
+    const auto& m = proc.getModel();
+    const auto& b = m.songB;
+    menu.addSeparator();
+    menu.addSectionHeader ("SONG B: BEAT SWITCH / NEXT SONG");
+    if (! proc.hasSongB())
+    {
+        menu.addItem (50, "Load Song B (switch into it here)...");
+        return;
+    }
+    menu.addItem (51, "Switch into \"" + proc.songBName() + "\" on this transition", true, b.atTransition == m.transitionId);
+    juce::PopupMenu tempo;
+    const double det = proc.songBDetectedBpm();
+    if (det > 1.0)
+    {
+        tempo.addItem (60, "Detected: " + juce::String (det, 2) + " BPM", true, std::abs (b.bpm - det) < 0.005);
+        tempo.addItem (61, "Half: " + juce::String (det * 0.5, 2) + " BPM", true, std::abs (b.bpm - det * 0.5) < 0.005);
+        tempo.addItem (62, "Double: " + juce::String (det * 2.0, 2) + " BPM", true, std::abs (b.bpm - det * 2.0) < 0.005);
+    }
+    tempo.addItem (63, "Same as the song (no stretch)", true, b.bpm <= 1.0 || std::abs (b.bpm - m.bpm) < 0.005);
+    tempo.addItem (64, "Type its tempo...");
+    menu.addSubMenu ("Its tempo (" + juce::String (b.bpm > 1.0 ? b.bpm : m.bpm, 2) + " BPM, stretched to " + juce::String (m.bpm, 2) + ")", tempo);
+    juce::PopupMenu key;
+    const int match = proc.songBKeyMatch();
+    key.addItem (70, "Match the song's key (" + juce::String (match > 0 ? "+" : "") + juce::String (match) + " st)", true, b.semitones == match && match != 0);
+    for (int k = -6; k <= 6; ++k)
+        key.addItem (80 + k + 6, (k > 0 ? "+" : "") + juce::String (k) + " st", true, b.semitones == k);
+    menu.addSubMenu ("Its key (" + juce::String (b.semitones > 0 ? "+" : "") + juce::String (b.semitones) + " st)", key);
+    juce::PopupMenu land;
+    const double bpb = m.beatsPerBar();
+    for (int bar : { 1, 2, 3, 5, 9, 17, 33 })
+        land.addItem (200 + bar, "Its bar " + juce::String (bar) + (bar == 1 ? " (the very start)" : ""), true, std::abs (b.startBeat - (bar - 1) * bpb) < 1.0e-6);
+    menu.addSubMenu ("Which bar of it lands on the seam", land);
+    juce::PopupMenu blend;
+    blend.addItem (130, "Cut over on the seam", true, b.blend == 0);
+    blend.addItem (131, "Mix it in under the OUT part (needs its bars before the landing)", true, b.blend == 1);
+    menu.addSubMenu ("Blend", blend);
+    juce::PopupMenu level;
+    level.addItem (140, "Match the song's loudness", true, b.autoGain);
+    for (int k = 0; k < 5; ++k)
+    {
+        const int db = -6 + 3 * k;
+        level.addItem (141 + k, (db > 0 ? "+" : "") + juce::String (db) + " dB", true, std::abs (b.gainDb - (float) db) < 0.01f);
+    }
+    menu.addSubMenu ("Its level", level);
+    menu.addItem (50, "Load a different Song B...");
+    menu.addItem (150, "Remove Song B");
+}
+
+void TransitionView::handleSongBItem (int r)
+{
+    auto& m = proc.getModel();
+    auto& b = m.songB;
+    const double det = proc.songBDetectedBpm();
+    if (r == 50)
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Song B: the next song or beat", juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
+        {
+            const auto f = fc.getResult();
+            if (! f.existsAsFile()) return;
+            juce::String err;
+            if (! proc.loadSongB (f, err))
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Couldn't load Song B", err);
+            songChanged();
+        });
+        return;
+    }
+    if (r == 150) { proc.clearSongB(); songChanged(); return; }
+    if (r == 64)
+    {
+        auto* w = new juce::AlertWindow ("Song B's tempo", "Its own tempo in BPM (it's stretched to the song's tempo, same pitch):", juce::MessageBoxIconType::QuestionIcon);
+        w->addTextEditor ("bpm", juce::String (b.bpm > 1.0 ? b.bpm : m.bpm, 2));
+        w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w] (int res)
+        {
+            if (res == 1)
+            {
+                const double v = w->getTextEditorContents ("bpm").getDoubleValue();
+                if (v >= 40.0 && v <= 300.0) { proc.getModel().songB.bpm = v; if (onEdited) onEdited(); refresh(); }
+            }
+        }), true);
+        return;
+    }
+    if (r == 51)      b.atTransition = b.atTransition == m.transitionId ? 0 : m.transitionId;
+    else if (r == 60) b.bpm = det;
+    else if (r == 61) b.bpm = det * 0.5;
+    else if (r == 62) b.bpm = det * 2.0;
+    else if (r == 63) b.bpm = 0.0;
+    else if (r == 70) b.semitones = proc.songBKeyMatch();
+    else if (r >= 80 && r <= 92) b.semitones = r - 86;
+    else if (r >= 201 && r < 300) b.startBeat = (r - 200 - 1) * m.beatsPerBar();
+    else if (r == 130 || r == 131) b.blend = r - 130;
+    else if (r == 140) b.autoGain = ! b.autoGain;
+    else if (r >= 141 && r <= 145) b.gainDb = (float) (-6 + 3 * (r - 141));
+    else return;
+    if (onEdited) onEdited();
+    songChanged();
 }

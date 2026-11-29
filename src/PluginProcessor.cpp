@@ -379,7 +379,7 @@ void KoolaidProcessor::processMain (juce::AudioBuffer<float>& buffer)
     }
 
     const bool original = playOriginal.load();
-    const auto& orig = r->source->audio;
+    const auto& orig = r->untouched();   // (with song B spliced in, if it's switched to)
     const juce::int64 len = r->length, origLen = orig.getNumSamples();
     // Build Amount: blend from the untouched audio (0) to the full drop (1), smoothed per block
     const float amountTarget = original ? 0.0f : buildParam->get() / 100.0f;
@@ -752,6 +752,7 @@ void KoolaidProcessor::rebuildClips()
 {
     model.music = makeClip (musicSource);
     model.drums = makeClip (drumSource);
+    model.songB.clip = makeClip (sourceB);
     model.samples.clear();
     for (auto& [id, src] : sampleSources)
         model.samples[id] = makeClip (src);
@@ -1014,8 +1015,9 @@ juce::Array<juce::File> KoolaidProcessor::exportAudio (juce::String& error)
                 for (int i = 0; i < out.getNumSamples(); ++i)
                 {
                     const juce::int64 p = a + i;
-                    const float o = (layer != Layer::fx && p < r->source->audio.getNumSamples())
-                                      ? r->source->audio.getSample (juce::jmin (ch, r->source->audio.getNumChannels() - 1), (int) p) : 0.0f;
+                    const auto& un = r->untouched();
+                    const float o = (layer != Layer::fx && p < un.getNumSamples())
+                                      ? un.getSample (juce::jmin (ch, un.getNumChannels() - 1), (int) p) : 0.0f;
                     out.setSample (ch, i, o + (out.getSample (ch, i) - o) * amount);
                 }
         return out;
@@ -1120,6 +1122,22 @@ void KoolaidProcessor::getStateInformation (juce::MemoryBlock& destData)
     t.setProperty ("transitionId", model.transitionId, nullptr);
     t.setProperty ("kind", (int) model.kind, nullptr);
     t.setProperty ("inBeats", model.inBeats, nullptr);
+    if (sourceB != nullptr)
+    {
+        const auto& b = model.songB;
+        juce::ValueTree sb ("SONGB");
+        sb.setProperty ("name", sourceB->name, nullptr);
+        sb.setProperty ("flac", encodedAudio (sourceB), nullptr);
+        sb.setProperty ("bpm", b.bpm, nullptr);
+        sb.setProperty ("detectedBpm", detectedBpmB, nullptr);
+        sb.setProperty ("semitones", b.semitones, nullptr);
+        sb.setProperty ("autoGain", b.autoGain, nullptr);
+        sb.setProperty ("gainDb", b.gainDb, nullptr);
+        sb.setProperty ("startBeat", b.startBeat, nullptr);
+        sb.setProperty ("blend", b.blend, nullptr);
+        sb.setProperty ("atTransition", b.atTransition, nullptr);
+        t.appendChild (sb, nullptr);
+    }
     if (sectionsEdited)
     {
         juce::ValueTree sc ("SECTIONS");
@@ -1242,6 +1260,30 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
         const double in = t.getProperty ("inBeats", 0.0);
         model.inBeats = std::isfinite (in) ? juce::jlimit (0.0, 256.0, in) : 0.0;
     }
+    sourceB = nullptr;
+    model.songB = {};
+    detectedBpmB = 0.0;
+    keyB = {};
+    if (auto sb = t.getChildWithName ("SONGB"); sb.isValid())
+        if (auto* mb = sb.getProperty ("flac").getBinaryData())
+            if (auto smp = decodeFlac (*mb, sb.getProperty ("name").toString()))
+            {
+                sourceB = smp;
+                {
+                    const juce::ScopedLock sl (flacLock);
+                    flacCache.push_back ({ smp, *mb });
+                }
+                auto& b = model.songB;
+                auto fin = [] (double v, double lo, double hi, double fallback) { return std::isfinite (v) ? juce::jlimit (lo, hi, v) : fallback; };
+                b.bpm = fin (sb.getProperty ("bpm", 0.0), 0.0, 400.0, 0.0);
+                detectedBpmB = fin (sb.getProperty ("detectedBpm", 0.0), 0.0, 400.0, 0.0);
+                b.semitones = juce::jlimit (-12, 12, (int) sb.getProperty ("semitones", 0));
+                b.autoGain = sb.getProperty ("autoGain", true);
+                b.gainDb = (float) fin (sb.getProperty ("gainDb", 0.0), -24.0, 24.0, 0.0);
+                b.startBeat = fin (sb.getProperty ("startBeat", 0.0), 0.0, 4096.0, 0.0);
+                b.blend = juce::jlimit (0, 1, (int) sb.getProperty ("blend", 0));
+                b.atTransition = juce::jmax (0, (int) sb.getProperty ("atTransition", 0));
+            }
     userSections.clear();
     sectionsEdited = false;
     if (auto sc = t.getChildWithName ("SECTIONS"); sc.isValid())
@@ -1333,6 +1375,8 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
     }
 
     rebuildClips();
+    if (model.songB.clip != nullptr)
+        keyB = detectKey (model.songB.clip->audio, model.songB.clip->sampleRate);
     restoreMissingSamples();
     restoring = true;
     modelChanged (false);
@@ -1359,7 +1403,7 @@ juce::MemoryBlock KoolaidProcessor::encodedAudio (const SourcePtr& src)
     flacCache.erase (std::remove_if (flacCache.begin(), flacCache.end(),
                                      [this, &src] (const auto& e)
                                      {
-                                         if (e.first == src || e.first == musicSource || e.first == drumSource) return false;
+                                         if (e.first == src || e.first == musicSource || e.first == drumSource || e.first == sourceB) return false;
                                          for (auto& kv : sampleSources) if (kv.second == e.first) return false;
                                          return true;
                                      }),
@@ -1675,6 +1719,49 @@ void KoolaidProcessor::resetSections()
 {
     userSections.clear();
     sectionsEdited = false;
+}
+
+bool KoolaidProcessor::loadSongB (const juce::File& file, juce::String& error)
+{
+    auto s = readAudioFile (file, 600.0, 2.0, error);
+    if (s == nullptr) return false;
+    sourceB = s;
+    model.songB.clip = makeClip (sourceB);
+    const auto& c = *model.songB.clip;
+    detectedBpmB = estimateTempo (c.audio, c.sampleRate);
+    keyB = detectKey (c.audio, c.sampleRate);
+    // the octave (x1/2, x1, x2) nearest the song's tempo, as a DJ would match it
+    double bpmB = detectedBpmB > 1.0 ? detectedBpmB : model.bpm;
+    for (double c : { detectedBpmB * 0.5, detectedBpmB * 2.0 })
+        if (c > 1.0 && std::abs (std::log (c / model.bpm)) < std::abs (std::log (bpmB / model.bpm))) bpmB = c;
+    model.songB.bpm = bpmB;
+    model.songB.semitones = 0;
+    model.songB.startBeat = 0.0;
+    model.songB.atTransition = model.transitionId;   // the edited transition switches into it
+    lastEditTime = 0;
+    modelChanged (false);
+    return true;
+}
+
+void KoolaidProcessor::clearSongB()
+{
+    sourceB = nullptr;
+    model.songB = {};
+    detectedBpmB = 0.0;
+    keyB = {};
+    modelChanged (false);
+}
+
+int KoolaidProcessor::songBKeyMatch() const
+{
+    const auto a = getAnalysis();
+    const auto keyA = model.effectiveKey (a != nullptr ? a->key : KeyInfo {});
+    if (! keyA.found || ! keyB.found) return 0;
+    // compare relative majors, so A minor and C major count as the same key
+    const int ta = (keyA.tonic + (keyA.minor ? 3 : 0)) % 12, tb = (keyB.tonic + (keyB.minor ? 3 : 0)) % 12;
+    int d = ((ta - tb) % 12 + 12) % 12;
+    if (d > 5) d -= 12;
+    return d;
 }
 
 int KoolaidProcessor::addTransitionAtSection (int i)

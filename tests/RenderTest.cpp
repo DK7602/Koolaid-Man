@@ -1572,6 +1572,130 @@ int main (int argc, char** argv)
         if (tFails > 0 || ! sameTypes || ! changed || ! lockedKept) { std::cout << "FAIL: transition templates\n"; failures += juce::jmax (1, tFails); }
     }
 
+    // ---- SONG B: tempo detection, then switching into a second song in time and in tune
+    {
+        int bFails = 0;
+        auto expectB = [&] (bool ok, const juce::String& what) { std::cout << (ok ? "  ok    " : "  FAIL  ") << what << "\n"; if (! ok) ++bFails; };
+        std::cout << "song B:\n";
+        for (double tb : { 97.0, 130.0, 150.0 })
+        {
+            const auto beat = makeBeat (sr, tb, 8);
+            const double est = estimateTempo (beat, sr);
+            expectB (std::abs (est - tb) < 0.5, "tempo of a " + juce::String (tb, 0) + " BPM beat: " + juce::String (est, 2));
+        }
+        // A: the test beat at 130; B: a 150 BPM beat with a steady 440 Hz tone, 9 dB quieter
+        auto songB = std::make_shared<ClipData>();
+        songB->sampleRate = sr;
+        songB->audio = makeBeat (sr, 150.0, 8, false);
+        for (int i = 0; i < songB->audio.getNumSamples(); ++i)
+            for (int ch = 0; ch < 2; ++ch)
+                songB->audio.addSample (ch, i, 0.15f * (float) std::sin (juce::MathConstants<double>::twoPi * 440.0 * i / sr));
+        songB->audio.applyGain (juce::Decibels::decibelsToGain (-9.0f));
+        DropModel m = model;   // zone 16..28: the seam at beat 28 (bar 8)
+        m.moves = { defaultMove (MoveType::Gap) };
+        m.songB.clip = songB;
+        m.songB.bpm = 150.0;
+        m.songB.atTransition = m.transitionId;
+        ZoneCache cache;
+        auto r = renderDrop (m, analysis, 1, &cache);
+        const double spbA = m.samplesPerBeat (sr);
+        const auto seam = (juce::int64) std::llround (28.0 * spbA);
+        const auto expectLen = seam + (juce::int64) std::llround (songB->audio.getNumSamples() * 150.0 / 130.0);
+        expectB (r->played != nullptr && std::abs ((double) (r->length - expectLen)) < 0.02 * spbA,
+                 "the song switches into B at the seam, stretched to the song's tempo (" + juce::String ((double) r->length / spbA, 2) + " beats long)");
+        // B in time: its beat (now at 130) shows in the output's tempo after the seam
+        {
+            juce::AudioBuffer<float> after (2, (int) juce::jmin<juce::int64> (r->length - seam - 2000, (juce::int64) (24 * spbA)));
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < after.getNumSamples(); ++i) after.setSample (ch, i, r->mixAt (ch, seam + 2000 + i));
+            const double est = estimateTempo (after, sr);
+            expectB (std::abs (est - 130.0) < 1.0, "B plays at the song's tempo after the seam (" + juce::String (est, 2) + " BPM)");
+            // the 440 Hz tone keeps its pitch through the stretch
+            juce::IIRFilter f1, f2;
+            f1.setCoefficients (juce::IIRCoefficients::makeHighPass (sr, 300.0));
+            f2.setCoefficients (juce::IIRCoefficients::makeLowPass (sr, 700.0));
+            int cross = 0; float prev = 0.0f;
+            const int a0 = 4800, a1 = juce::jmin (after.getNumSamples(), a0 + (int) sr);
+            for (int i = 0; i < a1; ++i)
+            {
+                const float v = f2.processSingleSampleRaw (f1.processSingleSampleRaw (after.getSample (0, i)));
+                if (i >= a0 && prev <= 0.0f && v > 0.0f) ++cross;
+                prev = v;
+            }
+            const double hz = cross * sr / (a1 - a0);
+            expectB (std::abs (hz - 440.0) < 8.0, "B keeps its pitch when stretched (" + juce::String (hz, 1) + " Hz)");
+        }
+        // loudness matched to the song's
+        {
+            auto rmsAt = [&] (juce::int64 from, juce::int64 to)
+            {
+                double acc = 0.0;
+                for (auto i = from; i < to; ++i) acc += 0.5 * (juce::square ((double) r->mixAt (0, i)) + juce::square ((double) r->mixAt (1, i)));
+                return 10.0 * std::log10 (acc / juce::jmax<double> (1.0, (double) (to - from)) + 1.0e-12);
+            };
+            const double before = rmsAt (seam - (juce::int64) (12 * spbA), seam - (juce::int64) (4 * spbA));   // before the build zone's end
+            const double afterDb = rmsAt (seam + (juce::int64) (4 * spbA), seam + (juce::int64) (12 * spbA));
+            expectB (std::abs (before - afterDb) < 2.5, "B comes in at the song's loudness (" + juce::String (afterDb - before, 1) + " dB)");
+        }
+        // key shift +2 semitones
+        {
+            DropModel k = m;
+            k.songB.semitones = 2;
+            auto rk = renderDrop (k, analysis, 1, &cache);
+            juce::IIRFilter f1, f2;
+            f1.setCoefficients (juce::IIRCoefficients::makeHighPass (sr, 300.0));
+            f2.setCoefficients (juce::IIRCoefficients::makeLowPass (sr, 700.0));
+            int cross = 0; float prev = 0.0f;
+            const auto a0 = seam + 9600, a1 = a0 + (juce::int64) sr;
+            for (auto i = seam + 2000; i < a1; ++i)
+            {
+                const float v = f2.processSingleSampleRaw (f1.processSingleSampleRaw (rk->mixAt (0, i)));
+                if (i >= a0 && prev <= 0.0f && v > 0.0f) ++cross;
+                prev = v;
+            }
+            const double hz = cross * sr / (double) (a1 - a0);
+            expectB (std::abs (hz - 493.9) < 8.0, "key shift +2 st puts B's tone at " + juce::String (hz, 1) + " Hz (want 494)");
+            // the cache gives what a fresh render does
+            auto fresh = renderDrop (k, analysis, 1);
+            bool same = fresh->length == rk->length;
+            for (juce::int64 i = 0; same && i < rk->length; i += 7) same = fresh->mixAt (0, i) == rk->mixAt (0, i);
+            expectB (same, "song B from the cache = a fresh render");
+        }
+        // no click where the songs meet (smooth pads either side)
+        {
+            auto padA = std::make_shared<ClipData>(), padB = std::make_shared<ClipData>();
+            padA->sampleRate = padB->sampleRate = sr;
+            padA->audio.setSize (2, clip->audio.getNumSamples());
+            padB->audio.setSize (2, clip->audio.getNumSamples());
+            for (int i = 0; i < padA->audio.getNumSamples(); ++i)
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    padA->audio.setSample (ch, i, 0.2f * (float) std::sin (juce::MathConstants<double>::twoPi * 220.0 * i / sr));
+                    padB->audio.setSample (ch, i, 0.2f * (float) std::sin (juce::MathConstants<double>::twoPi * 330.0 * i / sr + 1.0));
+                }
+            DropModel c = model;
+            c.music = padA;
+            c.moves = { defaultMove (MoveType::Filter) };
+            c.songB.clip = padB;
+            c.songB.atTransition = c.transitionId;
+            for (int blend : { 0, 1 })
+            {
+                c.songB.blend = blend;
+                c.songB.startBeat = blend == 1 ? 8.0 : 0.0;
+                auto rc = renderDrop (c, nullptr, 1);
+                int edges = 0;
+                for (int ch = 0; ch < 2; ++ch)
+                    for (auto i = seam - 20000; i < seam + 20000; ++i)
+                    {
+                        const double d = std::abs (rc->mixAt (ch, i) - 3.0 * rc->mixAt (ch, i - 1) + 3.0 * rc->mixAt (ch, i - 2) - rc->mixAt (ch, i - 3));
+                        if (d > 0.02) { ++edges; i += 32; }
+                    }
+                expectB (edges == 0, juce::String (blend == 0 ? "cut" : "blend") + " into B: no clicks at the seam (" + juce::String (edges) + " hard edges)");
+            }
+        }
+        if (bFails > 0) { std::cout << "FAIL: song B\n"; failures += bFails; }
+    }
+
     // ---- SECTION MAP: a synthetic song with known parts
     {
         const double spbS = sr * 60.0 / bpm, bar = 4.0 * spbS;

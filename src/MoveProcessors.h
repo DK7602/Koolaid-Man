@@ -50,6 +50,13 @@ void renderAfterDrop (const Move&, const MoveContext&, juce::AudioBuffer<float>&
 /** How far past the drop an after-drop move rings (in beats). */
 double afterDropTailBeats (const Move&, double beatsPerBar, double bpm);
 
+/** Studio-quality time stretch (same pitch); ratio > 1 makes it longer. */
+juce::AudioBuffer<float> timeStretched (const juce::AudioBuffer<float>&, double sampleRate, double ratio);
+/** Studio-quality pitch shift by a fixed number of semitones (same length). */
+void pitchShifted (juce::AudioBuffer<float>&, double sampleRate, double semitones);
+/** Zero-phase low-pass (x - lowpass(x) is the exact complementary high-pass). */
+juce::AudioBuffer<float> zeroPhaseLowpassed (const juce::AudioBuffer<float>&, double sampleRate, double cutoffHz);
+
 double stutterSpanBeats (float knob, double beatsPerBar);
 double filterCutoff (float knob);
 

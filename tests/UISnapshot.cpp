@@ -40,6 +40,13 @@ public:
         if (auto name = argValue ("preset"); name.isNotEmpty())
             for (auto& pr : km::factoryPresets())
                 if (pr.name == name) { proc->applyPreset (pr); break; }
+        if (auto f = argValue ("songb"); f.isNotEmpty())
+        {
+            juce::String err;
+            if (! proc->loadSongB (juce::File::getCurrentWorkingDirectory().getChildFile (f), err))
+                std::cout << "song B: " << err << "\n";
+        }
+        if (args.contains ("tab4")) startTicks = 0;
         startTimer (100);
     }
 
@@ -53,7 +60,7 @@ public:
     void timerCallback() override
     {
         ++ticks;
-        if ((proc->isRendering() || proc->getResultVersion() == 0) && ticks < 80 && proc->hasMusic())
+        if ((proc->isRendering() || proc->getResultVersion() == 0) && ticks < 300 && proc->hasMusic())
             return;
         stopTimer();
         {
@@ -115,6 +122,11 @@ public:
             {
                 editor.showCardPage (4);
                 proc->setLivePad (2, true);   // one pad held, for the lights
+            }
+            if (args.contains ("tab4"))
+            {
+                editor.showTab (4);
+                editor.refreshForSnapshot();
             }
             if (args.contains ("transwave"))
             {
@@ -184,7 +196,7 @@ private:
     juce::StringArray args;
     juce::File out;
     float scale = 1.0f;
-    int ticks = 0;
+    int ticks = 0, startTicks = 0;
     std::unique_ptr<KoolaidProcessor> proc;
 };
 

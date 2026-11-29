@@ -314,3 +314,86 @@ std::vector<Section> detectSections (const juce::AudioBuffer<float>& audio, doub
 }
 
 } // namespace km
+
+namespace km
+{
+
+double estimateTempo (const juce::AudioBuffer<float>& audio, double sr)
+{
+    const int n = audio.getNumSamples();
+    if (sr <= 0.0 || n < (int) (sr * 4.0)) return 0.0;
+    // onset strength: the rise in log energy per 5 ms hop (up to the first 90 s)
+    const int hop = juce::jmax (32, (int) std::round (sr / 200.0));
+    const int frames = juce::jmin (n, (int) (sr * 90.0)) / hop;
+    std::vector<double> e ((size_t) frames, 0.0), o ((size_t) frames, 0.0);
+    juce::IIRFilter hp;
+    hp.setCoefficients (juce::IIRCoefficients::makeHighPass (sr, 60.0));
+    for (int f = 0; f < frames; ++f)
+    {
+        double s = 0.0;
+        for (int i = 0; i < hop; ++i)
+        {
+            float v = 0.0f;
+            for (int ch = 0; ch < audio.getNumChannels(); ++ch) v += audio.getSample (ch, f * hop + i);
+            v = hp.processSingleSampleRaw (v);
+            s += (double) v * v;
+        }
+        e[(size_t) f] = std::log10 (s / hop + 1.0e-10);
+    }
+    for (int f = 1; f < frames; ++f) o[(size_t) f] = juce::jmax (0.0, e[(size_t) f] - e[(size_t) f - 1]);
+    // smooth the onsets a little (+-15 ms), so a hit a few ms off the grid still counts
+    {
+        const double k[7] = { 1, 2, 3, 4, 3, 2, 1 };
+        std::vector<double> sm ((size_t) frames, 0.0);
+        for (int f = 0; f < frames; ++f)
+            for (int j = -3; j <= 3; ++j)
+                if (f + j >= 0 && f + j < frames) sm[(size_t) f] += o[(size_t) (f + j)] * k[j + 3] / 16.0;
+        o.swap (sm);
+    }
+    double mean = 0.0;
+    for (auto v : o) mean += v;
+    mean /= juce::jmax (1, frames);
+    if (mean <= 1.0e-9) return 0.0;
+    auto at = [&] (double pos) { const int i = (int) pos; const double f = pos - i; return o[(size_t) i] * (1.0 - f) + o[(size_t) i + 1] * f; };
+    // how well a beat grid of 'lag' frames (best phase) lines up with the onsets, its off-beats counting half
+    auto comb = [&] (double lag, bool beatsOnly = false)
+    {
+        double best = 0.0;
+        for (int ph = 0; ph < (int) std::ceil (lag); ++ph)
+        {
+            double on = 0.0, off = 0.0;
+            int nOn = 0, nOff = 0;
+            for (double p = ph; p < frames - 1; p += lag)
+            {
+                on += at (p); ++nOn;
+                if (p + 0.5 * lag < frames - 1) { off += at (p + 0.5 * lag); ++nOff; }
+            }
+            if (nOn > 0) best = juce::jmax (best, on / nOn + (beatsOnly ? 0.0 : 0.5 * (nOff > 0 ? off / nOff : 0.0)));
+        }
+        return best / mean;
+    };
+    auto score = [&] (double bpm) { return comb (60.0 * sr / hop / bpm) * ((bpm < 85.0 || bpm > 165.0) ? 0.9 : 1.0); };
+    double best = 0.0, bestScore = -1.0;
+    for (double bpm = 70.0; bpm <= 180.0 + 1.0e-9; bpm += 0.1)
+    {
+        if (juce::Thread::currentThreadShouldExit()) return 0.0;
+        const double sc = score (bpm);
+        if (sc > bestScore) { bestScore = sc; best = bpm; }
+    }
+    // half-time ambiguity (75 or 150?): below 90 BPM, take the double tempo if it fits nearly as well
+    if (best < 90.0 && best * 2.0 <= 180.0)
+    {
+        // (on the beats alone: at the real tempo every beat has a hit, kicks and snares alike)
+        const double on2 = comb (60.0 * sr / hop / (best * 2.0), true);
+        if (on2 >= 0.75 * comb (60.0 * sr / hop / best, true)) { best *= 2.0; bestScore = score (best); }
+    }
+    const double coarse = best;
+    for (double bpm = coarse - 0.1; bpm <= coarse + 0.1 + 1.0e-9; bpm += 0.01)
+    {
+        const double sc = score (bpm);
+        if (sc > bestScore) { bestScore = sc; best = bpm; }
+    }
+    return bestScore > 0.0 ? std::round (best * 100.0) / 100.0 : 0.0;
+}
+
+} // namespace km

@@ -302,6 +302,28 @@ struct Transition
     ends before the next one's OUT part starts. */
 void fitTransition (double& zoneStart, double& zoneEnd, double& inBeats, const std::vector<Transition>& others, double clipBeats);
 
+/** SONG B: a second song (or beat) the song switches into at one transition's seam:
+    tempo- and (optionally) key-matched, loudness-matched, cut in on the seam or mixed in
+    under the transition's OUT part. */
+struct SongB
+{
+    ClipPtr clip;                 // at the engine's sample rate, as loaded
+    double bpm = 0.0;             // its own tempo (0 = the same as the song's)
+    int semitones = 0;            // key shift
+    bool autoGain = true;         // match its loudness to the song's
+    float gainDb = 0.0f;          // on top of that
+    double startBeat = 0.0;       // which beat of B lands on the seam (in B's own beats)
+    int blend = 0;                // 0 = cut on the seam, 1 = mix in under the OUT part
+    int atTransition = 0;         // the transition (id) that switches into B (0 = none)
+
+    bool active() const { return clip != nullptr && atTransition != 0; }
+    bool sameSound (const SongB& o) const
+    {
+        return clip == o.clip && bpm == o.bpm && semitones == o.semitones && autoGain == o.autoGain && gainDb == o.gainDb
+            && startBeat == o.startBeat && blend == o.blend && atTransition == o.atTransition;
+    }
+};
+
 /** Everything the renderer needs. Copied by value onto the render thread
     (audio is shared through shared_ptr). */
 struct DropModel
@@ -327,6 +349,7 @@ struct DropModel
     double inBeats = 0.0;            // IN part: beats after the seam (the drop)
     int transitionId = 1;
     std::vector<Transition> others;
+    SongB songB;
 
     float sens808 = 0.55f, sensHats = 0.55f, sensSnare = 0.55f;
     int keyMode = -1;            // -1 auto (detected), -2 off (don't tune), 0..23 = tonic + 12 * minor

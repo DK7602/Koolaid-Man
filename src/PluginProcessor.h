@@ -177,6 +177,16 @@ public:
     /** VARIATION: the same moves with fresh settings (locked moves stay as they are). */
     void varyTransition();
 
+    /** SONG B (beat switch / next song): load it, and the edited transition switches into it.
+        Its tempo is detected (you can change it); the key shift and loudness are up to you. */
+    bool loadSongB (const juce::File&, juce::String& error);
+    void clearSongB();
+    bool hasSongB() const { return sourceB != nullptr; }
+    juce::String songBName() const { return sourceB != nullptr ? sourceB->name : juce::String(); }
+    double songBDetectedBpm() const { return detectedBpmB; }
+    /** The key shift (semitones, -6..+5) that puts song B in the song's key (0 if unknown). */
+    int songBKeyMatch() const;
+
     /** SECTION MAP: the song's parts (found from the audio, or as you corrected them). */
     std::vector<km::Section> getSections() const;
     bool areSectionsEdited() const { return sectionsEdited; }
@@ -207,7 +217,9 @@ private:
 
     km::DropModel model;
     SessionSettings settings;
-    SourcePtr musicSource, drumSource;
+    SourcePtr musicSource, drumSource, sourceB;
+    double detectedBpmB = 0.0;
+    km::KeyInfo keyB;
     std::map<juce::String, SourcePtr> sampleSources;   // your own samples, by Move::sampleId
     SourcePtr readAudioFile (const juce::File&, double maxSeconds, double minSeconds, juce::String& error);
     void restoreMissingSamples();                      // reload samples that presets point to on disk

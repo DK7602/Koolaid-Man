@@ -57,6 +57,9 @@ private:
     void showSectionsMenu();
     void showAddMenu();
     void showTemplatesMenu();
+    void addSongBMenu (juce::PopupMenu&);
+    void handleSongBItem (int);
+    std::unique_ptr<juce::FileChooser> chooser;
     void stepTransition (int delta);
     void addAt (double seamBeat, km::TransitionKind);
     void songChanged();

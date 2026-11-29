@@ -74,7 +74,7 @@ void WaveformView::refresh()
         if (tab == 2)
             segments = { { &result->fx, result->regionStart, result->fx.getNumSamples() } };
         else
-            segments = { { &result->source->audio, 0, result->regionStart },
+            segments = { { &result->untouched(), 0, result->regionStart },
                          { &result->mix, result->regionStart, result->mix.getNumSamples() } };
         totalLen = result->length;
         sr = result->sampleRate;
