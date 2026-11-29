@@ -1185,6 +1185,26 @@ int main (int argc, char** argv)
             m.moves.push_back (defaultMove ((MoveType) t));
 
         auto an = std::make_shared<DrumAnalysis> (analyseDrums (song->audio, sr, m.samplesPerBeat (sr), 4.0, 0.55f, 0.55f, 0.55f));
+        if (std::getenv ("KM_PROFILE") != nullptr)
+        {
+            auto q0 = juce::Time::getMillisecondCounterHiRes();
+            auto a2 = analyseDrums (song->audio, sr, m.samplesPerBeat (sr), 4.0, 0.55f, 0.55f, 0.55f);
+            auto q1 = juce::Time::getMillisecondCounterHiRes();
+            detectKey (song->audio, sr);
+            auto q2 = juce::Time::getMillisecondCounterHiRes();
+            detectSections (song->audio, sr, m.samplesPerBeat (sr), 4.0, &a2);
+            auto q3 = juce::Time::getMillisecondCounterHiRes();
+            std::cout << "  profile analysis: drums " << (int) (q1 - q0) << " ms, key " << (int) (q2 - q1) << " ms, sections " << (int) (q3 - q2) << " ms\n";
+        }
+        if (std::getenv ("KM_PROFILE") != nullptr)   // the time each move takes on a 32-bar build
+            for (int t = 0; t < numMoveTypes; ++t)
+            {
+                DropModel one = m;
+                one.moves = { defaultMove ((MoveType) t) };
+                const auto p0 = juce::Time::getMillisecondCounterHiRes();
+                renderDrop (one, an, 1);
+                std::cout << "  profile " << typeName ((MoveType) t) << ": " << juce::String (juce::Time::getMillisecondCounterHiRes() - p0, 0) << " ms\n";
+            }
         auto t0 = juce::Time::getMillisecondCounterHiRes();
         auto heavy = renderDrop (m, an, 1);
         const double tHeavy = juce::Time::getMillisecondCounterHiRes() - t0;
@@ -1575,7 +1595,7 @@ int main (int argc, char** argv)
         for (auto& sct : secs)
         {
             got << (int) std::round (sct.start / 4.0) << " ";
-            labels << sectionLabelNames()[(int) sct.label] << " ";
+            labels << sectionLabelNames()[(int) sct.label] << "(" << juce::String (sct.energyDb, 1) << "dB," << juce::String (sct.density, 0) << ") ";
         }
         std::cout << "section map (" << juce::String (ms, 0) << " ms): bars " << got << "| " << labels << "\n";
         const std::vector<int> want { 0, 8, 16, 20, 28, 32, 40 };

@@ -290,7 +290,9 @@ std::vector<Section> detectSections (const juce::AudioBuffer<float>& audio, doub
     const size_t S = out.size();
     std::vector<double> level (S);
     for (size_t i = 0; i < S; ++i)
-        level[i] = (secLoud[i] - minDb) / range * 0.75 + (drums != nullptr ? 0.25 * secHits[i] / maxHits : 0.25 * (secLoud[i] - minDb) / range);
+        // mostly loudness (drops are the loudest parts); drum hits only a little (a snare roll in a
+        // build is busy, but it isn't a drop)
+        level[i] = (secLoud[i] - minDb) / range * 0.9 + (drums != nullptr ? 0.1 * secHits[i] / maxHits : 0.1 * (secLoud[i] - minDb) / range);
     for (size_t i = 0; i < S; ++i)
     {
         auto& s = out[i];

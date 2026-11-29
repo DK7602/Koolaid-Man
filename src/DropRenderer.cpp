@@ -300,7 +300,9 @@ namespace
             }
         }
 
+        if (juce::Thread::currentThreadShouldExit()) return false;
         loudnessGuard (main, fx, original, spb, ctx.refRms);
+        if (juce::Thread::currentThreadShouldExit()) return false;
 
         // write the zone back: processed music + fx layer (and the music alone, for stems)
         seg.music.makeCopyOf (seg.mix);
@@ -326,6 +328,7 @@ namespace
             applyGain (seg.music, 0, gain);
         }
 
+        if (juce::Thread::currentThreadShouldExit()) return false;
         // micro fades either side of the drop so the hit lands without a click
         const int dropFade = juce::jmin (n, 64);
         for (auto* buf : { &seg.mix, &seg.music, &seg.fx })   // all three, so the stems still add up

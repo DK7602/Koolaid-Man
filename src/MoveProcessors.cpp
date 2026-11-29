@@ -160,6 +160,7 @@ namespace
         int inPos = inLat, outPos = 0;
         while (outPos < n + outLat)
         {
+            if (juce::Thread::currentThreadShouldExit()) return;   // closing: this render is thrown away
             const int len = juce::jmin (block, n + outLat - outPos);
             st.setTransposeSemitones ((float) semisAt (juce::jlimit (0, n - 1, outPos)));
             point (in, inPos, ip);
@@ -659,6 +660,7 @@ namespace
         const double osRate = c.sampleRate * 2.0;
         for (int s0 = 0; s0 < n + lat; s0 += block)
         {
+            if (juce::Thread::currentThreadShouldExit()) return;
             const int len = juce::jmin (block, n + lat - s0);
             juce::dsp::AudioBlock<float> inBlock (in.getArrayOfWritePointers(), (size_t) numCh, (size_t) s0, (size_t) len);
             auto up = os.processSamplesUp (inBlock);
@@ -905,6 +907,7 @@ namespace
         Buffer wet (2, n);
         for (int i = 0; i < n; ++i)
         {
+            if ((i & 8191) == 0 && juce::Thread::currentThreadShouldExit()) return;
             float l, r;
             rv.process (in.getSample (0, i), in.getSample (1, i), l, r);
             wet.setSample (0, i, l);
@@ -1913,6 +1916,7 @@ namespace
         int inPos = inLat, outPos = 0;
         while (outPos < outN + outLat)
         {
+            if (juce::Thread::currentThreadShouldExit()) return result;
             const int len = juce::jmin (block, outN + outLat - outPos);
             // the input needed to reach this point of the output (rounded, never drifting)
             const int inEnd = juce::jmin (n + pad, inLat + (int) std::llround ((outPos + len) / ratio));

@@ -44,6 +44,7 @@ namespace
         std::vector<float> e (n);
         for (size_t i = 0; i < n; ++i)
         {
+            if ((i & 2047) == 0 && juce::Thread::currentThreadShouldExit()) break;   // closing: this analysis is thrown away
             double s = 0;
             for (int j = 0; j < hop; ++j)
             {
@@ -317,9 +318,14 @@ DrumAnalysis analyseDrums (const Buffer& audio, double sr, double samplesPerBeat
     const auto low = filtered (mono, { juce::IIRCoefficients::makeHighPass (sr, 28.0), juce::IIRCoefficients::makeLowPass (sr, 110.0),
                                        juce::IIRCoefficients::makeLowPass (sr, 110.0) });
     // the low band is kept (the 808 pitch is measured on it); the others are measured on the fly
+    // (the plug-in closing mid-analysis: stop between the stages, the result is thrown away)
+    auto closing = [] { return juce::Thread::currentThreadShouldExit(); };
+    if (closing()) return result;
     const auto eLow = hopEnergyDb (low, hop);
     const auto eBody = bandEnergyDb (mono, { juce::IIRCoefficients::makeBandPass (sr, 210.0, 1.2) }, hop);
+    if (closing()) return result;
     const auto eNoise = bandEnergyDb (mono, { juce::IIRCoefficients::makeHighPass (sr, 1800.0), juce::IIRCoefficients::makeLowPass (sr, 8000.0) }, hop);
+    if (closing()) return result;
     // capped at 16 kHz so detection doesn't depend on the sample rate (at 96 kHz "everything
     // above 7 kHz" would include ultrasonic content up to 48 kHz)
     const auto eHigh = bandEnergyDb (mono, { juce::IIRCoefficients::makeHighPass (sr, 7000.0), juce::IIRCoefficients::makeHighPass (sr, 7000.0),
@@ -333,6 +339,7 @@ DrumAnalysis analyseDrums (const Buffer& audio, double sr, double samplesPerBeat
         return inBar;
     };
 
+    if (closing()) return result;
     //------------------------------------------------------------------ snare
     {
         // the 1.8-8 kHz "crack" is the snare's signature; the body band is too easily
