@@ -1572,6 +1572,7 @@ int KoolaidProcessor::addTransition (double seam, TransitionKind kind)
     model.others.push_back (activeTransition());
     loadTransition (t);
     abUsed[0] = abUsed[1] = false;
+    lastEditTime = 0;   // its own undo step (never merged with the edit before)
     modelChanged (false);   // an undoable edit
     if (onModelReplaced) onModelReplaced();
     return t.id;
@@ -1596,6 +1597,7 @@ void KoolaidProcessor::removeTransition (int id)
         model.others.erase (std::remove_if (model.others.begin(), model.others.end(), [id] (const Transition& t) { return t.id == id; }),
                             model.others.end());
     }
+    lastEditTime = 0;   // its own undo step (never merged with the edit before)
     modelChanged (false);
     if (onModelReplaced) onModelReplaced();
 }
@@ -1611,6 +1613,7 @@ void KoolaidProcessor::applyTransitionTemplate (const TransitionTemplate& t)
     restoreMissingSamples();
     settings.presetName = t.name;
     settings.presetDirty = false;
+    lastEditTime = 0;   // its own undo step (never merged with the edit before)
     modelChanged (false);
 }
 
@@ -1620,6 +1623,7 @@ void KoolaidProcessor::varyTransition()
     settings.presetDirty = true;
     if (! settings.presetName.endsWith (" (Variation)"))
         settings.presetName = settings.presetName.upToLastOccurrenceOf (" *", false, false) + " (Variation)";
+    lastEditTime = 0;   // its own undo step (never merged with the edit before)
     modelChanged (true);
 }
 
@@ -1634,6 +1638,7 @@ void KoolaidProcessor::setTransitionKind (TransitionKind k, bool withStack)
         model.zoneStart = model.zoneEnd - defaultOutBeats (k, bpb);
         model.inBeats = defaultInBeats (k, bpb);
     }
+    lastEditTime = 0;   // its own undo step (never merged with the edit before)
     modelChanged (true);
 }
 
