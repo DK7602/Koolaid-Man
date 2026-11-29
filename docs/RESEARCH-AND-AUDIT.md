@@ -195,7 +195,7 @@ The gaps listed in Part 2 still apply. Above all, **nobody has listened yet**. T
 | Song B | Tempo of 97 / 130 / 150 BPM beats found within 0.05 BPM at three sample rates; B lands at the song's tempo, keeps its pitch, takes a key shift (494 Hz for +2 st), comes in within 0.5 dB of the song's loudness, no clicks at the seam (cut or blend); saved / reloaded |
 | Damaged projects | 60 more, built from a project with transitions, a section map and Song B: every property set to NaN / infinity / huge / negative / text, children dropped or doubled. **2 bugs found and fixed** (below); now no crash, sane tempo and transitions, finite audio |
 | Closing mid-render | At 96 kHz on a 4-minute capture, the render thread now stops in **under a second** (it now also stops inside the drum analysis, pitch shift, stretch, filter and reverb) |
-| Memory / thread safety | The fuzz above was found by these runs; the full suites are being re-run under AddressSanitizer + UBSan and ThreadSanitizer after the fix (results to follow here) |
+| Memory / thread safety | The full engine suite and the full host suite under **AddressSanitizer + UBSan**: engine 0 reports; host **1 real issue found and fixed** (a transition id overflow from a damaged project, below), plus the known harmless report inside JUCE's FLAC encoder. The host suite under **ThreadSanitizer**: **0 data races** (its only failure is the save-speed timing check, which TSan's 10-20x slowdown always trips) |
 
 ### Problems found and fixed along the way
 
@@ -206,6 +206,7 @@ The gaps listed in Part 2 still apply. Above all, **nobody has listened yet**. T
 | The section map called a busy snare-roll build a drop (44.1 kHz) | A part is a drop mostly by loudness |
 | Tempo detection on short loops (and 150 read as 75 BPM) | Comb-filter beat tracking with a beats-only octave check; Song B takes the octave nearest your song's tempo |
 | A damaged project with no audio could load a zone backwards | The zone is kept finite and the right way round even without audio |
+| A damaged project with a transition id of 2,147,483,647 (UBSan) | Adding a transition overflowed the next id | Ids are kept between 1 and a million |
 | **A damaged project with a zero / negative / huge tempo** (or NaN knob values), found by running the new fuzz under the sanitizers | A render that never ended and a gigantic Song B stretch (**13 GB**, then the render thread had to be killed). Every number in a project is now kept finite and in range on load, and Song B stretches by at most 2× either way: the run's peak memory is now **642 MB** |
 
 ### Still open
