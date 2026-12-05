@@ -219,6 +219,10 @@ private:
     void finishCapture();
     km::ClipPtr makeClip (const SourcePtr&) const;
     void setDefaultZone();
+    /** New audio in AUDIO 1. The same song again (same file name, or a capture from the same
+        bar: an updated mixdown) keeps its transitions and section map where they are, as far as
+        they fit; another song starts fresh. */
+    void musicReplaced (bool sameSong);
 
     km::DropModel model;
     SessionSettings settings;

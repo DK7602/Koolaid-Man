@@ -741,18 +741,19 @@ void KoolaidProcessor::finishCapture()
             model.tsDen = hostDen.load();
         }
         model.clipStartBar = juce::jmax (1, captureStartBar.load());
+        bool sameSong = false;   // captured from the same bar again: an updated mix of the same song
         if (settings.activeTab == 1)
         {
             drumSource = s;
         }
         else
         {
+            sameSong = musicSource != nullptr && musicSource->name == s->name;
             musicSource = s;
-            resetSections();   // new audio: find its parts again
         }
         rebuildClips();
         if (settings.activeTab != 1)
-            setDefaultZone();
+            musicReplaced (sameSong);
         modelChanged (false);
         if (onModelReplaced) onModelReplaced();
     }
@@ -794,6 +795,30 @@ void KoolaidProcessor::rebuildClips()
     model.samples.clear();
     for (auto& [id, src] : sampleSources)
         model.samples[id] = makeClip (src);
+}
+
+void KoolaidProcessor::musicReplaced (bool sameSong)
+{
+    if (! sameSong)
+    {
+        resetSections();   // a new song: find its parts again
+        setDefaultZone();
+        return;
+    }
+    km::diag::write ("#" + juce::String (instanceId) + " same song loaded again: transitions and section map kept");
+    // the section map you made stays (cut to the new length if the song got shorter)
+    if (sectionsEdited)
+    {
+        auto keep = userSections;
+        setSections (keep);
+    }
+    // every transition that still fits stays exactly where it was, the one you're editing too
+    const double clipBeats = model.clipLengthBeats();
+    model.others.erase (std::remove_if (model.others.begin(), model.others.end(),
+                                        [clipBeats] (const Transition& t) { return t.endBeats() > clipBeats + 1.0e-3; }),
+                        model.others.end());
+    if (model.zoneEnd + model.inBeats > clipBeats + 1.0e-3 || model.zoneStart >= model.zoneEnd)
+        setDefaultZone();
 }
 
 void KoolaidProcessor::setDefaultZone()
@@ -907,10 +932,10 @@ bool KoolaidProcessor::loadAudioFile (const juce::File& file, int slot, juce::St
     }
     else
     {
+        const bool sameSong = musicSource != nullptr && musicSource->name == s->name;
         musicSource = s;
         model.music = makeClip (musicSource);
-        resetSections();   // a new song: find its parts again
-        setDefaultZone();
+        musicReplaced (sameSong);
         playhead.store (0);
     }
     modelChanged (false);
@@ -1796,7 +1821,7 @@ void KoolaidProcessor::setSections (std::vector<Section> s)
     {
         if (! std::isfinite (x.start) || ! std::isfinite (x.end)) continue;
         x.start = juce::jlimit (0.0, clipBeats, x.start);
-        if (! clean.empty() && x.start - clean.back().start < 1.0) continue;
+        if (! clean.empty() && (x.start - clean.back().start < 1.0 || clipBeats - x.start < 1.0)) continue;
         clean.push_back (x);
     }
     for (size_t i = 0; i < clean.size(); ++i)

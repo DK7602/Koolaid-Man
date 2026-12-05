@@ -40,6 +40,10 @@ Click **CAPTURE** (the waveform icon at the top right of the display) so it glow
 
 For in-sync preview (and so it can tell you where to drop the export), the plug-in needs to know which bar of your project the audio starts on. Captures set this automatically. When you load a file it asks you. To change it later, click the **BARS:** read-out above the waveform, or use **Gear menu > Clip Starts At Bar**.
 
+## Changed your song? Load it again
+
+Koolaid Man keeps its own copy of the audio (saved with your project). It doesn't see later changes in Cubase: in its bars you'd still hear the old version. After changing the song, export it again **with the same file name** and load it into **AUDIO 1** again (or capture again from the same bar). It's taken as the same song: **every transition and your section map stay exactly where they are**, and only parts beyond the end of a shorter song drop off. Your moves and settings always stay. A file with a different name counts as a new song and starts fresh. If you moved bars around in Cubase, check where your transitions sit.
+
 ## AUDIO 2 (Drums/808)
 
 Optional. If you have a separate drum or 808 stem that lines up with your two-track, load it here. Detection then listens to the stem instead of the full mix, which gives cleaner results. The stem is only used for detection and for the drum sounds; it isn't played back.
@@ -62,7 +66,7 @@ The pink **PRE-DROP (BUILD ZONE)** is the part of your audio that gets turned in
 - It snaps to beats. Hold **Shift** while dragging for no snapping. Change the snap (bar, beat or 1/16) in **Gear menu > Zone Snap**.
 - **LENGTH** sets how long the build is. **DROP AT** sets the bar where the drop hits.
 - **Click outside the zone** to move the playhead there.
-- **+ / –** zoom in and out, the square button zooms to fit. You can also hold **Ctrl** (Cmd on Mac) and use the mouse wheel to zoom, and use the plain wheel to scroll when zoomed in.
+- **+ / –** zoom in and out, the square button zooms to fit. You can also hold **Ctrl** (Cmd on Mac) and use the mouse wheel to zoom, and use the plain wheel (or a trackpad swipe) to scroll left and right when zoomed in. On the **TIMELINE** tab the wheel over the move lanes scrolls the lanes; scroll over the waveform or the bar numbers to move along the song.
 
 Everything outside the zone stays exactly as it was. Some moves (like **Reverse > Pre-verse**) borrow audio from just after the drop, so include a bar or two after the drop in your audio if you want those.
 

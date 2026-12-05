@@ -1046,6 +1046,53 @@ public:
             tmp.deleteFile();
         }
 
+        // ---- loading the same song again (an updated mixdown) keeps the transitions and the
+        //      section map; another song starts fresh
+        {
+            KoolaidProcessor q;
+            q.setRateAndBufferSizeDetails (sr, 512);
+            q.prepareToPlay (sr, 512);
+            juce::String er;
+            q.loadAudioFile (wav, 0, er);
+            q.getModel().bpm = bpm;
+            q.getModel().zoneStart = 4.0;   // the only transition, moved by hand
+            q.getModel().zoneEnd = 8.0;
+            q.modelChanged (false);
+            std::vector<km::Section> secs (2);
+            secs[0].start = 0.0;  secs[0].label = km::SectionLabel::Intro;
+            secs[1].start = 8.0;  secs[1].label = km::SectionLabel::Drop;
+            q.setSections (secs);
+            waitForRender (q);
+            q.loadAudioFile (wav, 0, er);   // re-exported, same file name
+            waitForRender (q);
+            auto all = q.getTransitions();
+            check (all.size() == 1 && q.getModel().zoneStart == 4.0 && q.getModel().zoneEnd == 8.0,
+                   "same song loaded again: the transition stays where you put it");
+            check (q.areSectionsEdited() && q.getSections().size() == 2 && q.getSections()[1].start == 8.0,
+                   "same song loaded again: your section map stays");
+            q.addTransition (2.0, km::TransitionKind::Down);
+            const auto before = q.getTransitions();
+            q.loadAudioFile (wav, 0, er);
+            waitForRender (q);
+            all = q.getTransitions();
+            bool same = all.size() == 2 && before.size() == 2;
+            for (auto& t : before)
+            {
+                bool found = false;
+                for (auto& u : all)
+                    found = found || (u.id == t.id && u.zoneStart == t.zoneStart && u.zoneEnd == t.zoneEnd && u.kind == t.kind);
+                same = same && found;
+            }
+            check (same, "same song loaded again: every transition stays exactly where it was (" + juce::String ((int) all.size()) + ")");
+
+            const auto other = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("km another song.wav");
+            wav.copyFileTo (other);
+            q.loadAudioFile (other, 0, er);
+            waitForRender (q);
+            check (! q.areSectionsEdited(), "another song: the section map is found again");
+            other.deleteFile();
+        }
+
         // ---- TRANSITIONS: several per song, each rendered, saved and undoable
         {
             KoolaidProcessor q;
