@@ -1,13 +1,25 @@
 #include "Skin.h"
 #include "BinaryData.h"
+#include "DiagLog.h"
 
 namespace skin
 {
 
+Skin* Skin::instance = nullptr;
+
 Skin& Skin::get()
 {
-    static Skin instance;
-    return instance;
+    // (made on first use; JUCE deletes it when the last plug-in goes, and the next one makes it again)
+    if (instance == nullptr)
+        instance = new Skin();
+    return *instance;
+}
+
+Skin::~Skin()
+{
+    if (instance == this)
+        instance = nullptr;
+    km::diag::write ("artwork and fonts freed");
 }
 
 static juce::Image loadArt (const void* data, int size)

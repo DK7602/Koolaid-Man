@@ -50,10 +50,16 @@ namespace col
     inline juce::Colour panelBot  { 0xff100a1f };
 }
 
-class Skin : public juce::ChangeBroadcaster
+/** The artwork, fonts and theme, shared by every open window.
+
+    It's freed by JUCE when the last Koolaid Man is removed (DeletedAtShutdown), on the host's
+    UI thread, and never later while Windows unloads the plug-in file: the art is held as
+    Direct2D images, and releasing DirectX at that point can deadlock the host for good. */
+class Skin : public juce::ChangeBroadcaster, private juce::DeletedAtShutdown
 {
 public:
     static Skin& get();
+    ~Skin() override;
 
     const juce::Image& image() const     { return theme == Theme::light ? artLight : art; }
     const juce::Image& offImage() const  { return theme == Theme::light ? offLight : off; }
@@ -88,6 +94,7 @@ public:
 
 private:
     Skin();
+    static Skin* instance;
     void applyColours();
     juce::Image art, off, artLight, offLight;
     mutable juce::Image hi[2], hiOff[2];   // 2x art per theme (dark, light), loaded lazily

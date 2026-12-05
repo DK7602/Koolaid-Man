@@ -16,7 +16,13 @@ namespace
         bool tried = false;
         int64_t written = 0;
 
-        ~Log() { close(); }
+        ~Log()
+        {
+            // the plug-in file is being unloaded: the last line it can ever write
+            if (fp != nullptr)
+                put (juce::Time::getCurrentTime().formatted ("%H:%M:%S") + " plug-in file unloaded\n");
+            close();
+        }
 
         void close()
         {
