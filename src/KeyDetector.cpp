@@ -27,6 +27,8 @@ KeyInfo detectKey (const juce::AudioBuffer<float>& audio, double sr)
 
     for (int start = 0; start + size <= n; start += hop)
     {
+        if (juce::Thread::currentThreadShouldExit())   // closing: the answer is thrown away
+            return key;
         std::fill (frame.begin(), frame.end(), 0.0f);
         for (int i = 0; i < size; ++i)
         {
@@ -98,6 +100,8 @@ KeyInfo detectKey (const juce::AudioBuffer<float>& audio, double sr)
             };
             for (int start = juce::jmin (0, n - bSize); start + bSize <= juce::jmax (n, bSize); start += bHop)
             {
+                if (juce::Thread::currentThreadShouldExit())
+                    return key;
                 std::fill (bframe.begin(), bframe.end(), 0.0f);
                 for (int i = 0; i < bSize; ++i)
                 {
