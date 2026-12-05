@@ -1125,6 +1125,20 @@ public:
             }
             check (same, "same song loaded again: every transition stays exactly where it was (" + juce::String ((int) all.size()) + ")");
 
+            // a new tempo (SYNC) after editing the map: the song is longer in beats, the map still reaches the end
+            {
+                const double oldBpm = q.getModel().bpm;
+                q.getModel().bpm = oldBpm * 1.25;
+                q.modelChanged (false);
+                const auto secs2 = q.getSections();
+                const double cb = q.getModel().clipLengthBeats();
+                check (! secs2.empty() && std::abs (secs2.back().end - cb) < 1.0e-6 && q.areSectionsEdited(),
+                       "edited section map reaches the end of the song after a tempo change ("
+                       + juce::String (secs2.empty() ? 0.0 : secs2.back().end, 1) + " of " + juce::String (cb, 1) + " beats)");
+                q.getModel().bpm = oldBpm;
+                q.modelChanged (false);
+            }
+
             const auto other = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("km another song.wav");
             wav.copyFileTo (other);
             q.loadAudioFile (other, 0, er);

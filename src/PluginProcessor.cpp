@@ -1778,7 +1778,20 @@ void KoolaidProcessor::setTransitionKind (TransitionKind k, bool withStack)
 std::vector<Section> KoolaidProcessor::getSections() const
 {
     if (sectionsEdited && ! userSections.empty())
-        return userSections;
+    {
+        // your map always covers the whole song: the song can get longer in beats after you
+        // edited it (a new tempo from SYNC, a longer mix loaded again). The last part runs to
+        // the end; parts that now start past the end are left out.
+        const double clipBeats = model.clipLengthBeats();
+        if (clipBeats <= 0.0) return userSections;
+        std::vector<Section> s;
+        for (const auto& x : userSections)
+            if (s.empty() || x.start < clipBeats - 1.0)
+                s.push_back (x);
+        for (size_t i = 0; i < s.size(); ++i)
+            s[i].end = i + 1 < s.size() ? s[i + 1].start : clipBeats;
+        return s;
+    }
     if (sectionsManual)
     {
         // a manual map starts as one part: you draw the lines
