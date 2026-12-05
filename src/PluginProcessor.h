@@ -265,7 +265,7 @@ private:
     juce::String audioThreadState() const;
     std::atomic<juce::int64> playhead { 0 }, rangeStart { 0 }, rangeEnd { 0 };
     std::atomic<bool> loopRange { true }, playOriginal { false }, replaceInput { true };
-    std::atomic<int> clipStartBar { 1 };
+    std::atomic<int> clipStartBar { 1 }, firstBarNumber { 1 };
     std::atomic<double> beatsPerBarAtomic { 4.0 }, clipSamplesPerBeat { 22153.8 };
 
     // host

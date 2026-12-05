@@ -304,7 +304,7 @@ void KoolaidProcessor::processMain (juce::AudioBuffer<float>& buffer)
                         writeFrom = juce::jmax (0, (int) std::floor (samplesToBar));
                         capturing.store (true);
                         captureWritten.store (0);
-                        captureStartBar.store ((int) std::round (nextBar / bpb) + 1);
+                        captureStartBar.store ((int) std::round (nextBar / bpb) + firstBarNumber.load());
                         captureBpm.store (bpm);
                     }
                     else
@@ -477,7 +477,7 @@ void KoolaidProcessor::processMain (juce::AudioBuffer<float>& buffer)
     if (syncNow)
     {
         const double bpb = beatsPerBarAtomic.load();
-        const double clipStartPpq = (clipStartBar.load() - 1) * bpb;
+        const double clipStartPpq = (clipStartBar.load() - firstBarNumber.load()) * bpb;   // the host's position 0 is the project's first bar
         const double spb = r->samplesPerBeat;
         const double startPos = (ppq - clipStartPpq) * spb;
         const bool replace = replaceInput.load();
@@ -641,6 +641,7 @@ void KoolaidProcessor::updatePlayRange()
     playOriginal.store (settings.playbackMode == PlaybackMode::Original);
     replaceInput.store (settings.previewReplaces);
     clipStartBar.store (model.clipStartBar);
+    firstBarNumber.store (model.firstBar);
     beatsPerBarAtomic.store (model.beatsPerBar());
     clipSamplesPerBeat.store (spb);
 }
@@ -740,7 +741,7 @@ void KoolaidProcessor::finishCapture()
             model.tsNum = hostNum.load();
             model.tsDen = hostDen.load();
         }
-        model.clipStartBar = juce::jmax (1, captureStartBar.load());
+        model.clipStartBar = juce::jmax (model.firstBar, captureStartBar.load());
         bool sameSong = false;   // captured from the same bar again: an updated mix of the same song
         if (settings.activeTab == 1)
         {
@@ -1155,6 +1156,7 @@ void KoolaidProcessor::getStateInformation (juce::MemoryBlock& destData)
     t.setProperty ("tsNum", model.tsNum, nullptr);
     t.setProperty ("tsDen", model.tsDen, nullptr);
     t.setProperty ("clipStartBar", model.clipStartBar, nullptr);
+    t.setProperty ("firstBar", model.firstBar, nullptr);
     t.setProperty ("zoneStart", model.zoneStart, nullptr);
     t.setProperty ("zoneEnd", model.zoneEnd, nullptr);
     t.setProperty ("sensSnare", model.sensSnare, nullptr);
@@ -1306,7 +1308,8 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
         if (den != 1 && den != 2 && den != 4 && den != 8 && den != 16 && den != 32) den = 4;
         model.tsDen = den;
     }
-    model.clipStartBar = (int) num ("clipStartBar", model.clipStartBar, 1.0, 100000.0);
+    model.firstBar = (int) num ("firstBar", 1.0, -999.0, 999.0);
+    model.clipStartBar = (int) num ("clipStartBar", model.clipStartBar, (double) model.firstBar, 100000.0);
     model.zoneStart = num ("zoneStart", model.zoneStart, 0.0, 1.0e6);
     model.zoneEnd = num ("zoneEnd", model.zoneEnd, 0.0, 1.0e6);
     model.sensSnare = (float) num ("sensSnare", model.sensSnare, 0.0, 1.0);

@@ -965,11 +965,22 @@ void KoolaidEditor::openManual()
 
 void KoolaidEditor::askClipBar()
 {
-    askNumber ("CLIP POSITION", "Which bar of your project does this audio start on?\n(Used to play the drop in sync and to tell you where to drop the export.)",
+    askNumber ("CLIP POSITION", "Which bar of your project does this audio start on?\n(As your DAW shows it. Used to play the drop in sync and to tell you where to drop the export.)",
                juce::String (proc.getModel().clipStartBar), [this] (const juce::String& v)
     {
+        if (! v.trim().containsOnly ("-0123456789") || v.trim().isEmpty()) return;
         const int bar = v.getIntValue();
-        if (bar >= 1 && bar <= 9999) { proc.getModel().clipStartBar = bar; zoneEdited(); }
+        if (bar < -999 || bar > 9999) return;
+        auto& m = proc.getModel();
+        // a bar before the first one can only mean the project counts from there (bar 0):
+        // the audio starts at the very beginning
+        if (bar < m.firstBar)
+        {
+            m.firstBar = bar;
+            waveform.showMessage ("Bar numbers now count from " + juce::String (bar) + ", like your project");
+        }
+        m.clipStartBar = bar;
+        zoneEdited();
     });
 }
 
@@ -999,6 +1010,10 @@ void KoolaidEditor::showGearMenu()
     menu.addItem (2, "Manual (How To Use)");
     menu.addSeparator();
     menu.addItem (1, "Clip Starts At Bar " + juce::String (proc.getModel().clipStartBar) + "...");
+    juce::PopupMenu firstBarMenu;
+    firstBarMenu.addItem (90, "1 (Cubase's usual)", true, proc.getModel().firstBar == 1);
+    firstBarMenu.addItem (91, "0 (project counted from 0)", true, proc.getModel().firstBar == 0);
+    menu.addSubMenu ("Project's First Bar Is", firstBarMenu);
     snapMenu.addItem (10, "Bar", true, s.snap == 0);
     snapMenu.addItem (11, "Beat", true, s.snap == 1);
     snapMenu.addItem (12, "1/16", true, s.snap == 2);
@@ -1034,6 +1049,16 @@ void KoolaidEditor::showGearMenu()
             askClipBar();
         else if (r == 2)
             openManual();
+        else if (r == 90 || r == 91)
+        {
+            // only the numbers change: the clip stays at the same place in the project
+            auto& m = proc.getModel();
+            const int first = r == 90 ? 1 : 0;
+            m.clipStartBar += first - m.firstBar;
+            m.firstBar = first;
+            zoneEdited();
+            waveform.showMessage ("Bar numbers now count from " + juce::String (first) + ", like your project");
+        }
         else if (r == 70 || r == 71)
             Skin::get().setTheme (r == 71 ? Theme::light : Theme::dark);
         else if (r >= 10 && r <= 12) { st.snap = r - 10; }

@@ -335,7 +335,9 @@ struct DropModel
     double bpm = 130.0;
     bool tempoSync = true;
     int tsNum = 4, tsDen = 4;
-    int clipStartBar = 1;            // session bar where the clip starts
+    int clipStartBar = 1;            // session bar where the clip starts (as your DAW numbers it)
+    int firstBar = 1;                // the number your DAW gives the project's very first bar:
+                                     // 1 in Cubase by default, 0 in a project counted from 0
 
     double zoneStart = 16.0;         // quarter-note beats from clip start
     double zoneEnd = 32.0;           // the drop

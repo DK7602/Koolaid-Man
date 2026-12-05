@@ -613,9 +613,10 @@ juce::String formatBarPosition (double beats, const DropModel& m, bool withSixte
 {
     const double bpb = m.beatsPerBar();
     const double beatUnit = 4.0 / m.tsDen;
-    const double abs = (m.clipStartBar - 1) * bpb + beats + 1.0e-3;   // tolerate sample rounding
-    const int bar = (int) std::floor (abs / bpb) + 1;
-    const double rem = abs - (bar - 1) * bpb;
+    // beats from the project's first bar (numbered m.firstBar: 1, or 0 in a project counted from 0)
+    const double abs = (m.clipStartBar - m.firstBar) * bpb + beats + 1.0e-3;   // tolerate sample rounding
+    const int bar = (int) std::floor (abs / bpb) + m.firstBar;
+    const double rem = abs - (bar - m.firstBar) * bpb;
     const int beat = (int) std::floor (rem / beatUnit) + 1;
     const int six = (int) std::floor ((rem - (beat - 1) * beatUnit) / 0.25) + 1;
     juce::String s = juce::String (bar) + "." + juce::String (beat);

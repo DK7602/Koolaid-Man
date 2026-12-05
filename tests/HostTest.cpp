@@ -411,6 +411,46 @@ public:
             juce::ignoreUnused (r);
         }
 
+        // ---- a project counted from bar 0: the labels follow it, the audio stays in the same place
+        {
+            auto& m = p.getModel();
+            const int oldClip = m.clipStartBar, oldFirst = m.firstBar;
+            p.setSyncPreview (true);
+            auto playAt = [&] (double ppqStart)
+            {
+                p.modelChanged (false);
+                waitForRender (p);
+                std::vector<float> out;
+                juce::AudioBuffer<float> buf (2, 256);
+                double ppq = ppqStart;
+                for (int k = 0; k < 8; ++k)
+                {
+                    ph.set (ppq, true);
+                    buf.clear();
+                    p.processBlock (buf, midi);
+                    for (int i = 0; i < 256; ++i) out.push_back (buf.getSample (0, i));
+                    ppq += 256 / spb;
+                }
+                ph.set (ppq, false);
+                return out;
+            };
+            m.firstBar = 1; m.clipStartBar = 2;            // starts at bar 2 of a project counted from 1
+            const auto counted1 = playAt (4.0 + m.zoneStart);
+            const auto label1 = km::formatBarPosition (m.zoneStart, m, false);
+            m.firstBar = 0; m.clipStartBar = 1;            // the same place, counted from 0
+            const auto counted0 = playAt (4.0 + m.zoneStart);
+            const auto label0 = km::formatBarPosition (m.zoneStart, m, false);
+            double diff = 0.0, energy = 0.0;
+            for (size_t i = 0; i < counted1.size(); ++i) { diff = juce::jmax (diff, (double) std::abs (counted1[i] - counted0[i])); energy += counted1[i] * counted1[i]; }
+            check (energy > 0.0 && diff < 1.0e-6, "project counted from bar 0: the preview plays at exactly the same place");
+            const int bar1 = label1.upToFirstOccurrenceOf (".", false, false).getIntValue();
+            const int bar0 = label0.upToFirstOccurrenceOf (".", false, false).getIntValue();
+            check (bar0 == bar1 - 1, "project counted from bar 0: bar numbers one lower, like the project (" + label1 + " -> " + label0 + ")");
+            m.firstBar = oldFirst; m.clipStartBar = oldClip;
+            p.modelChanged (false);
+            waitForRender (p);
+        }
+
         // ---- odd block sizes, no NaNs
         {
             p.setSyncPreview (true);

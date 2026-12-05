@@ -40,6 +40,8 @@ Click **CAPTURE** (the waveform icon at the top right of the display) so it glow
 
 For in-sync preview (and so it can tell you where to drop the export), the plug-in needs to know which bar of your project the audio starts on. Captures set this automatically. When you load a file it asks you. To change it later, click the **BARS:** read-out above the waveform, or use **Gear menu > Clip Starts At Bar**.
 
+Type the bar as your project shows it. If your project counts its first bar as **0** (Cubase shows a bar 0 at the very start), type **0**, or use **Gear menu > Project's First Bar Is > 0**: every bar number in Koolaid Man then matches your project, and the drop still plays at the same place. (If your transition looked one bar late in Koolaid Man, e.g. you needed 10–11 for Cubase's 9–10, this is why.)
+
 ## Changed your song? Load it again
 
 Koolaid Man keeps its own copy of the audio (saved with your project). It doesn't see later changes in Cubase: in its bars you'd still hear the old version. After changing the song, export it again **with the same file name** and load it into **AUDIO 1** again (or capture again from the same bar). It's taken as the same song: **every transition and your section map stay exactly where they are**, and only parts beyond the end of a shorter song drop off. Your moves and settings always stay. A file with a different name counts as a new song and starts fresh. If you moved bars around in Cubase, check where your transitions sit.
