@@ -36,21 +36,33 @@ KeyInfo detectKey (const juce::AudioBuffer<float>& audio, double sr)
         }
         fft.performFrequencyOnlyForwardTransform (frame.data(), true);
 
-        double frameChroma[12] {};
-        double total = 0.0;
+        // spectral peaks only: tones count, the broadband wash of drums mostly doesn't
+        struct Peak { double freq, w; };
+        std::vector<Peak> peaks;
         for (int b = lo; b <= hi; ++b)
         {
             const float m = frame[(size_t) b];
-            // spectral peaks only: tones count, the broadband wash of drums mostly doesn't
             if (m <= frame[(size_t) b - 1] || m < frame[(size_t) b + 1]) continue;
             // parabolic interpolation for the true peak frequency
             const float a = frame[(size_t) b - 1], c = frame[(size_t) b + 1];
             const float denom = a - 2.0f * m + c;
             const double delta = std::abs (denom) > 1.0e-12f ? 0.5 * (a - c) / denom : 0.0;
-            const double freq = (b + delta) * sr / size;
-            const double midi = 69.0 + 12.0 * std::log2 (freq / 440.0);
+            peaks.push_back ({ (b + delta) * sr / size, std::sqrt ((double) m) });
+        }
+        // overtones aren't notes: a peak at 3x a stronger-ish lower peak is mostly that note's
+        // 3rd harmonic (A's is an E), which drags the key a fifth up (A minor heard as E minor).
+        // Octave harmonics are the same note (harmless). The 5th harmonic is left alone: it
+        // falls on the chord's third, a real note far more often than an overtone.
+        double frameChroma[12] {};
+        double total = 0.0;
+        for (size_t i = 0; i < peaks.size(); ++i)
+        {
+            double w = peaks[i].w;
+            for (size_t j = 0; j < i; ++j)
+                if (std::abs (peaks[j].freq * 3.0 / peaks[i].freq - 1.0) < 0.012 && peaks[j].w >= 0.6 * peaks[i].w)
+                    w *= 0.3;
+            const double midi = 69.0 + 12.0 * std::log2 (peaks[i].freq / 440.0);
             const int pc = ((int) std::lround (midi) % 12 + 12) % 12;
-            const double w = std::sqrt ((double) m);
             frameChroma[pc] += w;
             total += w;
         }
@@ -59,9 +71,69 @@ KeyInfo detectKey (const juce::AudioBuffer<float>& audio, double sr)
             chroma[k] += frameChroma[k] / total;   // every frame counts equally
     }
 
-    // Krumhansl-Kessler key profiles
-    static const double major[12] = { 6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88 };
-    static const double minor[12] = { 6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17 };
+    // ---- the bass: which note the bass / 808 sits on. Keys that share their notes (A minor,
+    // C major, E minor with an F#...) are told apart by where the bass keeps landing, which in
+    // beat-driven music is nearly always the home note. Each frame's bass note is found by
+    // summing its harmonics (so a distorted 808's strong 3rd harmonic, a fifth up, isn't taken
+    // for the note), with a long window for the fine pitch resolution low notes need.
+    double bass[12] {};
+    {
+        const int bOrder = juce::jlimit (13, 17, (int) std::ceil (std::log2 (sr / 1.4)));
+        const int bSize = 1 << bOrder;
+        if (n >= bSize / 2)
+        {
+            juce::dsp::FFT bfft (bOrder);
+            std::vector<float> bwin ((size_t) bSize), bframe ((size_t) bSize * 2);
+            for (int i = 0; i < bSize; ++i)
+                bwin[(size_t) i] = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) i / (float) (bSize - 1));
+            const int bHop = juce::jmax (bSize / 4, (n - bSize) / 160);
+            auto magAt = [&] (double f)
+            {
+                const double x = f * bSize / sr;
+                const int i = (int) x;
+                if (i < 1 || i + 1 >= bSize / 2) return 0.0;
+                return (double) juce::jmax (bframe[(size_t) i] * (1.0 - (x - i)) + bframe[(size_t) i + 1] * (x - i),
+                                            (double) juce::jmax (bframe[(size_t) i], bframe[(size_t) i + 1]) * 0.7);
+            };
+            for (int start = juce::jmin (0, n - bSize); start + bSize <= juce::jmax (n, bSize); start += bHop)
+            {
+                std::fill (bframe.begin(), bframe.end(), 0.0f);
+                for (int i = 0; i < bSize; ++i)
+                {
+                    const int at = start + i;
+                    if (at < 0 || at >= n) continue;
+                    float v = 0.0f;
+                    for (int ch = 0; ch < nc; ++ch) v += audio.getSample (ch, at);
+                    bframe[(size_t) i] = v * bwin[(size_t) i];
+                }
+                bfft.performFrequencyOnlyForwardTransform (bframe.data(), true);
+                int bestNote = -1;
+                double bestSal = 0.0;
+                for (int midi = 28; midi <= 55; ++midi)   // E1 .. G3
+                {
+                    const double f0 = 440.0 * std::pow (2.0, (midi - 69) / 12.0);
+                    double sal = 0.0;
+                    for (int h = 1; h <= 4; ++h)
+                        sal += magAt (f0 * h) / std::sqrt ((double) h);
+                    if (sal > bestSal) { bestSal = sal; bestNote = midi; }
+                }
+                if (bestNote >= 0)
+                    bass[bestNote % 12] += std::sqrt (bestSal);
+                if (n < bSize) break;
+            }
+            double bt = 0.0;
+            for (auto v : bass) bt += v;
+            for (auto& v : bass) v = bt > 0.0 ? v / bt : 0.0;
+        }
+    }
+    // (tested on 105 synthetic loops: 0.6 settles the ties without overruling the harmony;
+    // a "first chord of the clip" cue was tried and dropped: it breaks clips cut mid-loop)
+    const double bassWeight = 0.6;
+
+    // Albrecht-Shanahan key profiles (2013, from a corpus of real music; they confuse a key
+    // with its relative major / its fifth less often than the classic Krumhansl-Kessler ones)
+    static const double major[12] = { 0.238, 0.006, 0.111, 0.006, 0.137, 0.094, 0.016, 0.214, 0.009, 0.080, 0.008, 0.081 };
+    static const double minor[12] = { 0.220, 0.006, 0.104, 0.123, 0.019, 0.103, 0.012, 0.214, 0.062, 0.022, 0.061, 0.052 };
     auto correlate = [&] (const double* profile, int tonic)
     {
         double mx = 0, my = 0;
@@ -76,18 +148,19 @@ KeyInfo detectKey (const juce::AudioBuffer<float>& audio, double sr)
         return sxx > 0 ? sxy / std::sqrt (sxx * syy) : 0.0;
     };
 
-    double best = -2.0, second = -2.0;
+    double best = -2.0, second = -2.0, bestHarmony = 0.0;
     int bestTonic = 0;
     bool bestMinor = false;
     for (int t = 0; t < 12; ++t)
         for (int m = 0; m < 2; ++m)
         {
-            const double r = correlate (m == 1 ? minor : major, t);
-            if (r > best) { second = best; best = r; bestTonic = t; bestMinor = m == 1; }
+            const double harmony = correlate (m == 1 ? minor : major, t);
+            const double r = harmony + bassWeight * bass[t];
+            if (r > best) { second = best; best = r; bestTonic = t; bestMinor = m == 1; bestHarmony = harmony; }
             else if (r > second) second = r;
         }
 
-    key.found = best > 0.45;
+    key.found = bestHarmony > 0.45;   // the notes must fit the key (a bass line alone isn't a key)
     key.tonic = bestTonic;
     key.minor = bestMinor;
     // how clearly the best key beats the runner-up (0.3 apart is very clear)

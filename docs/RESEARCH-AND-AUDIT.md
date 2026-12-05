@@ -98,7 +98,7 @@ My suggested next batch: **#2, #3, #6** (quick wins), then **#1 and #4** (the bi
 
 | # | Feature | What you get | How it was checked |
 |---|---|---|---|
-| 1 | **Key-aware tuning** | Song key detected (KEY box; Auto / pick / Off). Uplifter, Sub Boom, the Impact's thump and the backup 808 land on the root | 4/4 test chord progressions in different keys detected at 44.1/48/96 kHz; Sub Boom in A minor ends at 55 Hz |
+| 1 | **Key-aware tuning** | Song key detected (KEY box; Auto / pick / Off). Uplifter, Sub Boom, the Impact's thump and the backup 808 land on the root | 7/7 test progressions detected at 44.1/48/96 kHz (incl. A minor loops with a strong E chord or F#, once misread as E minor); on a 105-loop bench 82 right vs 75 before, none lost on clips cut mid-loop. Bass-note evidence + Albrecht-Shanahan profiles + 3rd-harmonic suppression; Sub Boom in A minor ends at 55 Hz |
 | 2 | **Pump: Follow Kick** | Ducks on the kicks/808s found in your audio | Ducks after the detected kicks, not after the snares in between |
 | 3 | **Curves** | Auto, Linear, Ease In/Out, S-Curve, Late Rush, Steps, or draw your own; drawn in the TIMELINE | A riser's energy moves later (Late Rush) or earlier (Ease Out) than Linear, as it should |
 | 4 | **Tension macro** | Link moves to one automatable "Tension" knob; they come in along a curve you choose | Tension 0% equals the build without linked moves (engine and live preview) |
