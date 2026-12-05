@@ -357,7 +357,7 @@ Koolaid Man listens to your audio (or to AUDIO 2, if you loaded a stem) and find
 - If something isn't found, turn up **SENS** on the 808 or Hat card, or load a drum stem into AUDIO 2.
 - **KEY** (top right of the Detection panel) shows your song's key. Risers (Uplifter), **Sub Boom**, the **Impact**'s low thump and the backup 808 are tuned to it, so they land on your root note instead of clashing. Click it to pick the key by hand, go back to **Auto**, or turn tuning **Off**. Your own detected 808 always keeps its real pitch.
   - Auto listens to the chords and to the note the bass / 808 keeps landing on, which is usually the home key. So an A minor beat with a strong E chord or an F# in it still reads as A minor, not E minor.
-  - If the bass spends equal time on every chord (an Am–F–C–G loop, say), the key is honestly ambiguous: A minor and C major use the same notes. Pick it by hand; your choice is saved with the project.
+  - A minor and C major (any minor key and its "relative" major) use exactly the same notes. A song that moves between Am, C and G can honestly read either way, and Auto goes with whichever the bass and the notes lean to. If it shows the other one, click **KEY**: the one with the same notes is right under **Auto**, one click. Your choice is saved with the project.
 - Click the **AUDIO 2** tab to see where each hit was found (pink = snare, yellow = 808, cyan = hats).
 
 # ROLL and Presets

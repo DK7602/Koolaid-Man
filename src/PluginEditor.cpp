@@ -626,6 +626,16 @@ void KoolaidEditor::showKeyMenu()
     juce::String detected = "not found yet";
     if (a != nullptr && a->key.found) detected = km::keyName (a->key.tonic, a->key.minor);
     menu.addItem (1, "Auto (detected: " + detected + ")", true, m.keyMode == -1);
+    if (a != nullptr && a->key.found)
+    {
+        // a key and its relative (A minor / C major) share every note, so songs that move
+        // between the two can honestly read either way: offer the other one right here
+        const int relTonic = a->key.minor ? (a->key.tonic + 3) % 12 : (a->key.tonic + 9) % 12;
+        const bool relMinor = ! a->key.minor;
+        const int relId = relMinor ? 112 + relTonic : 100 + relTonic;
+        menu.addItem (relId, km::keyName (relTonic, relMinor) + " (same notes as " + detected + ")", true,
+                      m.keyMode == (relMinor ? 12 + relTonic : relTonic));
+    }
     menu.addItem (2, "Off (don't tune)", true, m.keyMode == -2);
     for (int t = 0; t < 12; ++t)
     {
