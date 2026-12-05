@@ -78,7 +78,8 @@ KeyInfo detectKey (const juce::AudioBuffer<float>& audio, double sr)
     // for the note), with a long window for the fine pitch resolution low notes need.
     double bass[12] {};
     {
-        const int bOrder = juce::jlimit (13, 17, (int) std::ceil (std::log2 (sr / 1.4)));
+        // ~0.7 Hz bins at any sample rate (a semitone at 40 Hz is only 2.4 Hz)
+        const int bOrder = juce::jlimit (13, 17, (int) std::lround (std::log2 (sr / 0.7)));
         const int bSize = 1 << bOrder;
         if (n >= bSize / 2)
         {
@@ -112,9 +113,15 @@ KeyInfo detectKey (const juce::AudioBuffer<float>& audio, double sr)
                 for (int midi = 28; midi <= 55; ++midi)   // E1 .. G3
                 {
                     const double f0 = 440.0 * std::pow (2.0, (midi - 69) / 12.0);
+                    // in tune only: each harmonic counts by how much it stands above the
+                    // quarter-tones either side, so a tone between two notes (a kick's
+                    // 45 Hz tail, half-way from F to F#) counts for neither
                     double sal = 0.0;
                     for (int h = 1; h <= 4; ++h)
-                        sal += magAt (f0 * h) / std::sqrt ((double) h);
+                    {
+                        const double f = f0 * h, q = std::pow (2.0, 1.0 / 24.0);
+                        sal += juce::jmax (0.0, magAt (f) - 0.5 * (magAt (f / q) + magAt (f * q))) / std::sqrt ((double) h);
+                    }
                     if (sal > bestSal) { bestSal = sal; bestNote = midi; }
                 }
                 if (bestNote >= 0)
