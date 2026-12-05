@@ -88,6 +88,7 @@ set(KOOLAID_CORE_SOURCES
     src/Mastering.cpp
     src/KeyDetector.cpp
     src/SectionDetector.cpp
+    src/DiagLog.cpp
     src/Presets.cpp
     src/LiveEngine.cpp)
 

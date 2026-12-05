@@ -12,6 +12,7 @@
 #include <functional>
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "DiagLog.h"
 
 namespace
 {
@@ -1475,6 +1476,9 @@ public:
         //      plug-in still returns within ~3 s, and the busy thread finishes and frees itself
         //      later without touching the removed plug-in
         {
+            const auto logFile = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("km-diag-test.txt");
+            logFile.deleteFile();
+            km::diag::setLogFileForTests (logFile);
             auto qs = std::make_unique<KoolaidProcessor>();
             qs->setRateAndBufferSizeDetails (sr, 512);
             qs->prepareToPlay (sr, 512);
@@ -1492,6 +1496,23 @@ public:
             check (tRemove < 3600.0, "removing the plug-in while its render is stuck returns in " + juce::String (tRemove, 0) + " ms (not 8 s, never killed)");
             pump (9000);   // the stuck thread finishes and frees itself; nothing may crash
             check (true, "the left-over render finished on its own without touching the removed plug-in");
+
+            // the diagnostic log tells the story step by step (the last line before a hang says where)
+            const auto text = logFile.loadFileAsString();
+            juce::StringArray want { "plug-in created", "prepareToPlay", "loading a song file", "removing the plug-in (audio",
+                                     "stopping the render thread ...", "still busy, left to finish on its own",
+                                     "removing the plug-in done", "a render left running after the plug-in was removed has now finished" };
+            int at = 0;
+            bool inOrder = true;
+            for (auto& w : want)
+            {
+                const int i = text.indexOf (at, w);
+                if (i < 0) { inOrder = false; std::cout << "  (log is missing: " << w << ")" << std::endl; break; }
+                at = i;
+            }
+            check (inOrder, "the diagnostic log records the removal step by step, in order");
+            km::diag::setLogFileForTests ({});
+            logFile.deleteFile();
         }
 
         // ---- editor lifecycle on the real processor

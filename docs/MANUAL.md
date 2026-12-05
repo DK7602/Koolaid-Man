@@ -481,3 +481,7 @@ The drum wasn't found clearly in a busy mix. Turn up **SENS**, press **ANALYZE D
 ## The window is too big or too small
 
 Use **Gear menu > Window Size**, or drag the bottom-right corner of the plug-in window.
+
+## Cubase freezes or hangs
+
+End Cubase in **Task Manager** (Mac: **Force Quit**). Then open **Documents\\Koolaid Man\\Logs** and send the file **Koolaid Man log.txt**. Koolaid Man writes down each step (loading, saving the project, opening and closing its window, being removed) before it starts, so the last line shows where it stopped. The log holds no audio, and nothing is written while the music plays.

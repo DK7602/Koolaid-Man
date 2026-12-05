@@ -59,10 +59,11 @@ class KoolaidProcessor : public juce::AudioProcessor,
 public:
     KoolaidProcessor();
     ~KoolaidProcessor() override;
+    int getInstanceId() const { return instanceId; }   // for the diagnostic log
 
     //==========================================================================
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
+    void releaseResources() override;
     bool isBusesLayoutSupported (const BusesLayout&) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using AudioProcessor::processBlock;
@@ -253,6 +254,11 @@ private:
 
     // transport (shared with the audio thread)
     std::atomic<bool> playing { false }, syncActive { false };
+    // for the diagnostic log (DiagLog.h): which instance, and what the audio thread is doing
+    const int instanceId;
+    std::atomic<int> inProcessBlock { 0 };
+    std::atomic<juce::uint32> lastBlockMs { 0 };
+    juce::String audioThreadState() const;
     std::atomic<juce::int64> playhead { 0 }, rangeStart { 0 }, rangeEnd { 0 };
     std::atomic<bool> loopRange { true }, playOriginal { false }, replaceInput { true };
     std::atomic<int> clipStartBar { 1 };

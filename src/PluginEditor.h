@@ -138,6 +138,14 @@ private:
                     std::function<void (const juce::String&)> onOk);
 
     KoolaidProcessor& proc;
+    /** Diagnostic log: declared before the other parts, so it's made first and goes last
+        (its lines span building and tearing down the whole window). */
+    struct LifeLog
+    {
+        explicit LifeLog (int id);
+        ~LifeLog();
+        int id; double t0;
+    } lifeLog { proc.getInstanceId() };
     skin::KoolLookAndFeel laf;
     Root root;
     juce::TooltipWindow tooltips { &root, 700 };

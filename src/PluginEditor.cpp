@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "DiagLog.h"
 
 using namespace skin;
 using km::MoveType;
@@ -132,6 +133,9 @@ void KoolaidEditor::Bubble::paint (juce::Graphics& g)
 //==============================================================================
 KoolaidEditor::KoolaidEditor (KoolaidProcessor& p) : AudioProcessorEditor (p), proc (p)
 {
+    km::diag::write ("#" + juce::String (p.getInstanceId()) + " window parts built ("
+                     + juce::String (juce::Time::getMillisecondCounterHiRes() - lifeLog.t0, 1) + " ms)");
+    km::diag::Scope logged ("#" + juce::String (p.getInstanceId()) + " setting up the window");
     setLookAndFeel (&laf);
     addAndMakeVisible (root);
     root.setBounds (0, 0, designW, designH);
@@ -529,8 +533,19 @@ KoolaidEditor::KoolaidEditor (KoolaidProcessor& p) : AudioProcessorEditor (p), p
     startTimerHz (30);
 }
 
+KoolaidEditor::LifeLog::LifeLog (int i) : id (i), t0 (juce::Time::getMillisecondCounterHiRes())
+{
+    km::diag::write ("#" + juce::String (id) + " opening the window ...");
+}
+
+KoolaidEditor::LifeLog::~LifeLog()
+{
+    km::diag::write ("#" + juce::String (id) + " window closed");
+}
+
 KoolaidEditor::~KoolaidEditor()
 {
+    km::diag::Scope logged ("#" + juce::String (proc.getInstanceId()) + " closing the window");
     Skin::get().removeChangeListener (this);
     stopTimer();
     proc.onModelReplaced = nullptr;

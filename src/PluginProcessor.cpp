@@ -5,6 +5,7 @@
 #include "Mastering.h"
 #include "KeyDetector.h"
 #include "SectionDetector.h"
+#include "DiagLog.h"
 
 using namespace km;
 
@@ -55,8 +56,10 @@ namespace
 KoolaidProcessor::KoolaidProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput ("Input", juce::AudioChannelSet::stereo(), true)
-                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
+                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      instanceId ([] { static std::atomic<int> n { 0 }; return ++n; }())
 {
+    km::diag::write ("#" + juce::String (instanceId) + " plug-in created (" + juce::String (getWrapperTypeDescription (wrapperType)) + ")");
     addParameter (outputParam = new juce::AudioParameterFloat (juce::ParameterID { "previewLevel", 1 }, "Preview Level",
                                                                juce::NormalisableRange<float> (-24.0f, 12.0f, 0.1f), 0.0f,
                                                                juce::AudioParameterFloatAttributes().withLabel ("dB")));
@@ -103,12 +106,18 @@ KoolaidProcessor::KoolaidProcessor()
 
 KoolaidProcessor::~KoolaidProcessor()
 {
+    km::diag::write ("#" + juce::String (instanceId) + " removing the plug-in (" + audioThreadState() + ")");
+    km::diag::Scope logged ("#" + juce::String (instanceId) + " removing the plug-in");
     stopTimer();
     // stop the render thread first: it may be about to hand over a result (found by
     // ThreadSanitizer: clearing the callback while the thread reads it could crash on unload).
     // It's cut off from us at once and given up to 3 s; if it's still busy it finishes on its
     // own, so removing the plug-in never holds up the host.
-    km::RenderThread::release (renderThread, 3000);
+    {
+        km::diag::Scope logRelease ("#" + juce::String (instanceId) + " stopping the render thread");
+        if (! km::RenderThread::release (renderThread, 3000))
+            logRelease.extra = ": still busy, left to finish on its own";
+    }
     renderThread = nullptr;
     cancelPendingUpdate();
 }
@@ -128,8 +137,22 @@ juce::AudioProcessorEditor* KoolaidProcessor::createEditor()
 }
 
 //==============================================================================
+juce::String KoolaidProcessor::audioThreadState() const
+{
+    const auto last = lastBlockMs.load();
+    return juce::String ("audio ") + (inProcessBlock.load() > 0 ? "IN A BLOCK" : "idle")
+         + (last == 0 ? juce::String (", never ran") : ", last block " + juce::String ((int) (juce::Time::getMillisecondCounter() - last)) + " ms ago");
+}
+
+void KoolaidProcessor::releaseResources()
+{
+    km::diag::write ("#" + juce::String (instanceId) + " releaseResources: " + audioThreadState());
+}
+
 void KoolaidProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
+    km::diag::write ("#" + juce::String (instanceId) + " prepareToPlay " + juce::String (sampleRate) + " Hz, " + juce::String (samplesPerBlock)
+                     + " samples" + (isNonRealtime() ? " (offline)" : ""));
     live.prepare (sampleRate > 0 ? sampleRate : 48000.0, samplesPerBlock);
     for (auto& h : midiHeld) h = 0.0f;
     if (sampleRate > 0 && std::abs (sampleRate - engineRate) > 0.5)
@@ -151,6 +174,9 @@ void KoolaidProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 void KoolaidProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
+    // (for the diagnostic log: only two atomics, nothing is written from here)
+    struct InBlock { KoolaidProcessor& p; InBlock (KoolaidProcessor& q) : p (q) { p.inProcessBlock.fetch_add (1); }
+                     ~InBlock() { p.lastBlockMs.store (juce::jmax ((juce::uint32) 1, juce::Time::getMillisecondCounter())); p.inProcessBlock.fetch_sub (1); } } inBlock (*this);
     // LAUNCH: MIDI G#1 or the parameter switching on
     for (const auto meta : midi)
         if (meta.getMessage().isNoteOn() && meta.getMessage().getNoteNumber() == launchNote)
@@ -680,6 +706,7 @@ void KoolaidProcessor::armCapture (bool shouldArm)
 
 void KoolaidProcessor::finishCapture()
 {
+    km::diag::Scope logged ("#" + juce::String (instanceId) + " finishing a capture");
     captureArmed.store (false);
     std::shared_ptr<SourceAudio> s;
     {
@@ -868,6 +895,7 @@ void KoolaidProcessor::restoreMissingSamples()
 
 bool KoolaidProcessor::loadAudioFile (const juce::File& file, int slot, juce::String& error)
 {
+    km::diag::Scope logged ("#" + juce::String (instanceId) + " loading a song file (slot " + juce::String (slot) + ")");
     auto s = readAudioFile (file, 600.0, 0.25, error);
     if (s == nullptr)
         return false;
@@ -1094,6 +1122,7 @@ juce::Array<juce::File> KoolaidProcessor::exportAudio (juce::String& error)
 //==============================================================================
 void KoolaidProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
+    km::diag::Scope logged ("#" + juce::String (instanceId) + " saving the project state");
     juce::ValueTree t ("KOOLAID");
     t.setProperty ("version", 1, nullptr);
     t.setProperty ("bpm", model.bpm, nullptr);
@@ -1226,10 +1255,12 @@ void KoolaidProcessor::getStateInformation (juce::MemoryBlock& destData)
 
     juce::MemoryOutputStream mos (destData, false);
     t.writeToStream (mos);
+    logged.extra = ", " + juce::String ((juce::int64) destData.getSize() / 1024) + " KB";
 }
 
 void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
+    km::diag::Scope logged ("#" + juce::String (instanceId) + " loading the project state (" + juce::String (sizeInBytes / 1024) + " KB)");
     const auto t = juce::ValueTree::readFromData (data, (size_t) sizeInBytes);
     if (! t.hasType ("KOOLAID"))
         return;
@@ -1783,6 +1814,7 @@ void KoolaidProcessor::resetSections()
 
 bool KoolaidProcessor::loadSongB (const juce::File& file, juce::String& error)
 {
+    km::diag::Scope logged ("#" + juce::String (instanceId) + " loading Song B");
     auto s = readAudioFile (file, 600.0, 2.0, error);
     if (s == nullptr) return false;
     sourceB = s;

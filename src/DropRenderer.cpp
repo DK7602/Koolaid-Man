@@ -4,6 +4,7 @@
 #include "Mastering.h"
 #include "KeyDetector.h"
 #include "SectionDetector.h"
+#include "DiagLog.h"
 
 namespace km
 {
@@ -781,21 +782,25 @@ void RenderThread::shutdown()
         waitForThreadToExit (100);
 }
 
-void RenderThread::release (RenderThread* t, int waitMs)
+bool RenderThread::release (RenderThread* t, int waitMs)
 {
-    if (t == nullptr) return;
+    if (t == nullptr) return true;
     t->signalThreadShouldExit();
     t->wake.signal();
     t->setOnResult (nullptr);
     if (t->waitForThreadToExit (waitMs))
     {
         delete t;
-        return;
+        return true;
     }
     // still busy: it finishes on its own (touching nothing outside itself) and deletes itself
     t->released.store (true);
     if (! t->isThreadRunning() && t->released.exchange (false))   // (it ended just now)
+    {
         delete t;
+        return true;
+    }
+    return false;
 }
 
 void RenderThread::request (const DropModel& model, int requestId)
@@ -891,7 +896,10 @@ void RenderThread::threadFinished()
 {
     // a released thread frees itself (the plug-in is gone; nobody else will)
     if (released.exchange (false))
+    {
+        diag::write ("a render left running after the plug-in was removed has now finished");
         juce::MessageManager::callAsync ([this] { stopThread (-1); delete this; });
+    }
 }
 
 } // namespace km
