@@ -1228,7 +1228,7 @@ int main (int argc, char** argv)
         {
             auto rt = std::make_unique<RenderThread>();
             std::atomic<int> got { 0 };
-            rt->onResult = [&got] (ResultPtr) { ++got; };
+            rt->setOnResult ([&got] (ResultPtr) { ++got; });
             rt->request (m, 1);
             juce::Thread::sleep (delay);
             const auto s0 = juce::Time::getMillisecondCounterHiRes();

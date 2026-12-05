@@ -118,14 +118,27 @@ public:
     void shutdown();
 
     /** Called on the render thread when a result is ready. */
-    std::function<void (ResultPtr)> onResult;
+    void setOnResult (std::function<void (ResultPtr)>);
+
+    /** Stops and deletes a render thread without ever holding up the host: it's told to stop
+        and cut off from its callback at once, then given up to 'waitMs' to finish. If it's still
+        busy after that (something slow that can't be interrupted), it is left to finish on its
+        own and frees itself, rather than being killed (which on Windows can hang the host). */
+    static void release (RenderThread*, int waitMs = 3000);
+
+    /** Tests only: make each render take at least this long, ignoring requests to stop. */
+    static std::atomic<int> testStallMs;
 
     AnalysisPtr getLatestAnalysis() const;
 
 private:
     void run() override;
+    void threadFinished();
 
     juce::CriticalSection lock;
+    juce::CriticalSection callbackLock;   // onResult is only called / changed under this
+    std::function<void (ResultPtr)> onResult;
+    std::atomic<bool> released { false }; // left to finish on its own: delete ourselves at the end
     std::unique_ptr<DropModel> pending;
     int pendingId = 0;
     juce::WaitableEvent wake;

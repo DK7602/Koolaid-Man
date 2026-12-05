@@ -229,7 +229,7 @@ private:
     void restoreMissingSamples();                      // reload samples that presets point to on disk
 
     double engineRate = 48000.0;
-    km::RenderThread renderThread;
+    km::RenderThread* renderThread = new km::RenderThread();   // (released, never killed: see ~KoolaidProcessor)
 
     juce::CriticalSection resultLock;
     km::ResultPtr pendingResult;              // from the render thread

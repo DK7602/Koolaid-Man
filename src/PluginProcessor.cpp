@@ -87,7 +87,7 @@ KoolaidProcessor::KoolaidProcessor()
     assignUids (model.moves);
     committed = captureEdit();
 
-    renderThread.onResult = [this] (ResultPtr r)
+    renderThread->setOnResult ([this] (ResultPtr r)
     {
         {
             const juce::ScopedLock sl (resultLock);
@@ -96,7 +96,7 @@ KoolaidProcessor::KoolaidProcessor()
         }
         resultReady.signal();
         triggerAsyncUpdate();
-    };
+    });
 
     startTimerHz (15);
 }
@@ -105,9 +105,11 @@ KoolaidProcessor::~KoolaidProcessor()
 {
     stopTimer();
     // stop the render thread first: it may be about to hand over a result (found by
-    // ThreadSanitizer: clearing the callback while the thread reads it could crash on unload)
-    renderThread.shutdown();
-    renderThread.onResult = nullptr;
+    // ThreadSanitizer: clearing the callback while the thread reads it could crash on unload).
+    // It's cut off from us at once and given up to 3 s; if it's still busy it finishes on its
+    // own, so removing the plug-in never holds up the host.
+    km::RenderThread::release (renderThread, 3000);
+    renderThread = nullptr;
     cancelPendingUpdate();
 }
 
@@ -557,7 +559,7 @@ void KoolaidProcessor::timerCallback()
 void KoolaidProcessor::requestRender()
 {
     renderPending.store (true);
-    renderThread.request (model, ++lastRequestId);
+    renderThread->request (model, ++lastRequestId);
     requestedId.store (lastRequestId);
 }
 
@@ -972,7 +974,7 @@ juce::Array<juce::File> KoolaidProcessor::exportAudio (juce::String& error)
         error = "Drag in some audio first.";
         return {};
     }
-    auto analysis = renderThread.getLatestAnalysis();
+    auto analysis = renderThread->getLatestAnalysis();
     if (analysis == nullptr)
     {
         const auto& srcClip = model.drums != nullptr ? model.drums : model.music;

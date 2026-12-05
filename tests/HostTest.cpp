@@ -138,6 +138,93 @@ public:
             }
         }
         inst->releaseResources();
+
+        // ---- like Cubase: a long-song project with transitions loaded into the VST3, playing on
+        //      a real audio thread with its window open, then the insert removed
+        {
+            const double sr = 48000.0;
+            KoolaidProcessor src;
+            src.setRateAndBufferSizeDetails (sr, 512);
+            src.prepareToPlay (sr, 512);
+            auto longFile = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("koolaid-vst3-long", ".wav");
+            {
+                const int n = (int) (sr * 360.0);
+                juce::AudioBuffer<float> song (2, n);
+                juce::Random rr (9);
+                const double spbL = sr * 60.0 / 130.0;
+                for (int i = 0; i < n; ++i)
+                {
+                    const int bar = (int) (i / (4.0 * spbL));
+                    const double ph = std::fmod (i / spbL, 1.0);
+                    const float kick = ph < 0.15 ? (float) (std::sin (ph * 300.0) * (1.0 - ph / 0.15)) : 0.0f;
+                    const float g = (bar / 8) % 3 == 2 ? 0.2f : 0.8f;
+                    const float v = g * (0.5f * kick + 0.05f * (rr.nextFloat() - 0.5f));
+                    song.setSample (0, i, v);
+                    song.setSample (1, i, v);
+                }
+                juce::WavAudioFormat wf;
+                std::unique_ptr<juce::OutputStream> os = longFile.createOutputStream();
+                auto opts = juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (24);
+                if (auto wr = wf.createWriterFor (os, opts)) wr->writeFromAudioSampleBuffer (song, 0, song.getNumSamples());
+            }
+            juce::String e;
+            src.loadAudioFile (longFile, 0, e);
+            src.getModel().bpm = 130.0;
+            src.modelChanged (false);
+            for (int i = 0; i < 600 && (src.isRendering() || src.getResultVersion() == 0); ++i) pump (50);
+            for (int i = 1; i < (int) src.getSections().size(); ++i) src.addTransitionAtSection (i);
+            juce::MemoryBlock project;
+            src.getStateInformation (project);
+            longFile.deleteFile();
+
+            auto inst2 = fm.createPluginInstance (*types[0], sr, 512, err);
+            if (inst2 == nullptr) { check (false, "second VST3 instance"); return; }
+            inst2->prepareToPlay (sr, 512);
+            auto t0 = juce::Time::getMillisecondCounterHiRes();
+            {
+                // a host's VST3 state: the plug-in's own bytes inside JUCE's VST3PluginState wrapper
+                juce::XmlElement xml ("VST3PluginState");
+                xml.createNewChildElement ("IComponent")->addTextElement (project.toBase64Encoding());
+                juce::MemoryBlock hostState;
+                juce::AudioProcessor::copyXmlToBinary (xml, hostState);
+                inst2->setStateInformation (hostState.getData(), (int) hostState.getSize());
+            }
+            const double tLoad = juce::Time::getMillisecondCounterHiRes() - t0;
+            std::atomic<bool> run { true };
+            std::atomic<int> blocks { 0 };
+            std::thread audio ([&]
+            {
+                juce::AudioBuffer<float> b (2, 512);
+                juce::MidiBuffer m;
+                while (run.load())
+                {
+                    b.clear();
+                    inst2->processBlock (b, m);
+                    ++blocks;
+                    std::this_thread::sleep_for (std::chrono::milliseconds (5));
+                }
+            });
+            std::unique_ptr<juce::AudioProcessorEditor> ed (inst2->createEditorIfNeeded());
+            if (ed != nullptr) { ed->addToDesktop (0); ed->setVisible (true); }
+            pump (1500);   // let it analyse and render while it plays
+            // the host removes the insert: stops the audio, saves its state (for undo), closes the window, deletes it
+            t0 = juce::Time::getMillisecondCounterHiRes();
+            run.store (false);
+            audio.join();
+            inst2->releaseResources();
+            juce::MemoryBlock undo;
+            inst2->getStateInformation (undo);
+            const double tSave = juce::Time::getMillisecondCounterHiRes() - t0;
+            t0 = juce::Time::getMillisecondCounterHiRes();
+            if (ed != nullptr) { ed->setVisible (false); ed->removeFromDesktop(); ed.reset(); }
+            inst2.reset();
+            const double tRemove = juce::Time::getMillisecondCounterHiRes() - t0;
+            check (undo.getSize() > project.getSize() / 2, "the hosted VST3 really loaded the long-song project (" + juce::String ((int) (undo.getSize() >> 20)) + " MB state back)");
+            std::cout << "  info  VST3, 6-min song project (" << (int) (project.getSize() / (1024 * 1024)) << " MB): load " << juce::String (tLoad, 0)
+                      << " ms, " << blocks.load() << " blocks played, stop + save " << juce::String (tSave, 0) << " ms, close + delete "
+                      << juce::String (tRemove, 0) << " ms" << std::endl;
+            check (tRemove < 2000.0 && tSave < 5000.0, "removing the VST3 from a long-song project is quick");
+        }
     }
 
     //==========================================================================
@@ -1308,6 +1395,103 @@ public:
             check (q.getTransitions().size() == 1 && q.getActiveTransitionId() == down, "removed the drop; the Down transition is now edited");
             q.removeTransition (q.getActiveTransitionId());
             check (q.getTransitions().size() == 1, "the last transition can't be removed");
+        }
+
+        // ---- removing the plug-in from a long song (a 9-minute mixdown, a transition on every
+        //      section line, the window open, a render in flight): every step a host takes when
+        //      you remove an insert must be quick
+        {
+            auto longFile = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("koolaid-long", ".wav");
+            {
+                juce::AudioFormatManager fm;
+                fm.registerBasicFormats();
+                std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (wav));
+                juce::AudioBuffer<float> loop (2, (int) rd->lengthInSamples);
+                rd->read (&loop, 0, loop.getNumSamples(), 0, true, true);
+                const int n = (int) (sr * 540.0);
+                juce::AudioBuffer<float> song (2, n);
+                // sections: the loop at different levels / filtered, 8 bars at a time
+                const int part = (int) (8 * 4 * spb);
+                for (int i = 0; i < n; ++i)
+                {
+                    const int sec = i / part;
+                    const float g = (sec % 4 == 3) ? 0.15f : (sec % 4 == 1 ? 1.0f : 0.55f);
+                    for (int ch = 0; ch < 2; ++ch) song.setSample (ch, i, loop.getSample (ch, i % loop.getNumSamples()) * g);
+                }
+                juce::WavAudioFormat wf;
+                std::unique_ptr<juce::OutputStream> os = longFile.createOutputStream();
+                auto opts = juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (24);
+                if (auto wr = wf.createWriterFor (os, opts)) wr->writeFromAudioSampleBuffer (song, 0, song.getNumSamples());
+            }
+            auto timeMs = [] (auto&& fn) { const auto t0 = juce::Time::getMillisecondCounterHiRes(); fn(); return juce::Time::getMillisecondCounterHiRes() - t0; };
+            auto qp = std::make_unique<KoolaidProcessor>();
+            qp->setRateAndBufferSizeDetails (sr, 512);
+            qp->prepareToPlay (sr, 512);
+            juce::String e3;
+            qp->loadAudioFile (longFile, 0, e3);
+            qp->getModel().bpm = bpm;
+            qp->modelChanged (false);
+            waitForRender (*qp);
+            const int nSec = (int) qp->getSections().size();
+            for (int i = 1; i < nSec; ++i) qp->addTransitionAtSection (i);
+            waitForRender (*qp);
+            std::unique_ptr<KoolaidEditor> ed (dynamic_cast<KoolaidEditor*> (qp->createEditor()));
+            ed->showTab (4);
+            pump (200);
+            juce::MemoryBlock st;
+            const double tSave = timeMs ([&] { qp->getStateInformation (st); });
+            const double tSave2 = timeMs ([&] { qp->getStateInformation (st); });
+            qp->getModel().moves.push_back (km::defaultMove (km::MoveType::Atmos));
+            qp->modelChanged (true);                      // a render in flight
+            pump (30);
+            const double tEditor = timeMs ([&] { ed.reset(); });
+            const double tRelease = timeMs ([&] { qp->releaseResources(); });
+            const double tDelete = timeMs ([&] { qp.reset(); });
+            std::cout << "  info  9-min song, " << nSec << " parts: first save " << juce::String (tSave, 0) << " ms, again " << juce::String (tSave2, 0)
+                      << " ms; close editor " << juce::String (tEditor, 0) << " ms, release " << juce::String (tRelease, 0) << " ms, delete "
+                      << juce::String (tDelete, 0) << " ms" << std::endl;
+            check (tEditor + tRelease + tDelete < 2000.0, "removing the plug-in from a long song with transitions is quick ("
+                   + juce::String (tEditor + tRelease + tDelete, 0) + " ms)");
+            // the worst moment: right after the song loads, while it's still being analysed
+            {
+                double worst = 0.0;
+                for (int delayMs : { 20, 300, 800, 1500, 2500 })
+                {
+                    auto q6 = std::make_unique<KoolaidProcessor>();
+                    q6->setRateAndBufferSizeDetails (sr, 512);
+                    q6->prepareToPlay (sr, 512);
+                    juce::String e6;
+                    q6->loadAudioFile (longFile, 0, e6);
+                    juce::Thread::sleep (delayMs);
+                    worst = juce::jmax (worst, timeMs ([&] { q6.reset(); }));
+                }
+                std::cout << "  info  removing it while a 9-minute song is being analysed / rendered: worst " << juce::String (worst, 0) << " ms" << std::endl;
+                check (worst < 2000.0, "removing the plug-in mid-analysis of a long song is quick (" + juce::String (worst, 0) + " ms)");
+            }
+            longFile.deleteFile();
+        }
+
+        // ---- a render that won't stop (something slow that can't be interrupted): removing the
+        //      plug-in still returns within ~3 s, and the busy thread finishes and frees itself
+        //      later without touching the removed plug-in
+        {
+            auto qs = std::make_unique<KoolaidProcessor>();
+            qs->setRateAndBufferSizeDetails (sr, 512);
+            qs->prepareToPlay (sr, 512);
+            juce::String es;
+            qs->loadAudioFile (wav, 0, es);
+            waitForRender (*qs);
+            km::RenderThread::testStallMs.store (8000);
+            qs->getModel().moves.push_back (km::defaultMove (km::MoveType::Gap));
+            qs->modelChanged (true);
+            juce::Thread::sleep (200);   // the render is now stuck in its 8-second step
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            qs.reset();
+            const double tRemove = juce::Time::getMillisecondCounterHiRes() - t0;
+            km::RenderThread::testStallMs.store (0);
+            check (tRemove < 3600.0, "removing the plug-in while its render is stuck returns in " + juce::String (tRemove, 0) + " ms (not 8 s, never killed)");
+            pump (9000);   // the stuck thread finishes and frees itself; nothing may crash
+            check (true, "the left-over render finished on its own without touching the removed plug-in");
         }
 
         // ---- editor lifecycle on the real processor

@@ -757,18 +757,45 @@ RenderThread::RenderThread() : juce::Thread ("Koolaid render")
     startThread (juce::Thread::Priority::normal);
 }
 
+std::atomic<int> RenderThread::testStallMs { 0 };
+
 RenderThread::~RenderThread()
 {
     shutdown();
+}
+
+void RenderThread::setOnResult (std::function<void (ResultPtr)> fn)
+{
+    const juce::ScopedLock sl (callbackLock);
+    onResult = std::move (fn);
 }
 
 void RenderThread::shutdown()
 {
     signalThreadShouldExit();
     wake.signal();
+    setOnResult (nullptr);   // from here on, nothing is handed back
     // renderDrop checks for this between moves, so the thread stops within a fraction of a
     // second. (Never let it be killed: on Windows that can leave the heap locked and hang the host.)
-    stopThread (60000);
+    while (isThreadRunning())
+        waitForThreadToExit (100);
+}
+
+void RenderThread::release (RenderThread* t, int waitMs)
+{
+    if (t == nullptr) return;
+    t->signalThreadShouldExit();
+    t->wake.signal();
+    t->setOnResult (nullptr);
+    if (t->waitForThreadToExit (waitMs))
+    {
+        delete t;
+        return;
+    }
+    // still busy: it finishes on its own (touching nothing outside itself) and deletes itself
+    t->released.store (true);
+    if (! t->isThreadRunning() && t->released.exchange (false))   // (it ended just now)
+        delete t;
 }
 
 void RenderThread::request (const DropModel& model, int requestId)
@@ -848,12 +875,23 @@ void RenderThread::run()
                 continue;
         }
 
+        if (const int stall = testStallMs.load(); stall > 0)
+            juce::Thread::sleep (stall);   // (tests: a slow step that ignores the request to stop)
         auto rendered = renderDrop (*job, analysis, ++version, &zoneCache);
         std::const_pointer_cast<RenderResult> (rendered)->requestId = jobId;
         auto result = std::move (rendered);
+        const juce::ScopedLock sl (callbackLock);
         if (onResult && ! threadShouldExit())
             onResult (result);
     }
+    threadFinished();
+}
+
+void RenderThread::threadFinished()
+{
+    // a released thread frees itself (the plug-in is gone; nobody else will)
+    if (released.exchange (false))
+        juce::MessageManager::callAsync ([this] { stopThread (-1); delete this; });
 }
 
 } // namespace km
