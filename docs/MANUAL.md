@@ -299,7 +299,7 @@ Click **TRANSITION** in the cards panel's title bar:
 - **Bass Swap**: a clean low-end handoff. *Kill Old Bass* eases the old part's bass out before the seam. *Late New Bass* holds the new part's bass back and lands it on the next beat. *Full Swap* does both. The knob sets the crossover (60 to 300 Hz). It's a zero-phase crossover, so everything above it is untouched.
 - **Echo Out**: the music stops one division before the seam, and that last division echoes on (straight, ping-pong or tape) across the seam into the new part.
 - **Reverse In**: the new part's first beat, played backwards, sucking into the seam (dry, a slow swell, or gated in 1/16s), with the old part ducking under it.
-- **Drum Fill**: a fill across the last division, played with **your own drums** found by the detection: snare run, kick run, trap fill (triplet hats and snare flams) or tom fill (your snare tuned down round the kit).
+- **Drum Fill**: a fill across the last division, played with **your own drums** found by the detection: snare run, kick run, trap fill (triplet hats and snare flams) or tom fill (your snare tuned down the key's chord round the kit). With no drums found, it plays its own drums: a snare and kick tuned to your key, and real toms on the key's chord.
 - **Half-Time**: the last division in half-time (the same pitch, studio-quality stretch), double-time, or a tape slow-down (an octave down, like a record slowing).
 - **Stop-Time**: right before the seam everything drops out except one part: the low end, the top, the vocal (the centre's middle band) or just the drum hits.
 
@@ -355,7 +355,14 @@ Koolaid Man listens to your audio (or to AUDIO 2, if you loaded a stem) and find
 - A **green check** means it was found. **(Synth)** means it wasn't, so that move uses a built-in sound instead.
 - **ANALYZE DRUMS** runs the detection again. It also runs automatically whenever the audio changes.
 - If something isn't found, turn up **SENS** on the 808 or Hat card, or load a drum stem into AUDIO 2.
-- **KEY** (top right of the Detection panel) shows your song's key. Risers (Uplifter), **Sub Boom**, the **Impact**'s low thump and the backup 808 are tuned to it, so they land on your root note instead of clashing. Click it to pick the key by hand, go back to **Auto**, or turn tuning **Off**. Your own detected 808 always keeps its real pitch.
+- **KEY** (top right of the Detection panel) shows your song's key. Every sound Koolaid Man makes itself is tuned to it:
+  - **Impact**: the punch and sub land on your root; the body rings on the key's chord.
+  - **Crashes** (Impact and Reverse Crash): the cymbal's bell rings the chord, and its metal rings on notes of the scale.
+  - **Risers**: the noise sweep sings the chord as it climbs. The Uplifter is a chord that rises two octaves onto the root. Snare Wash steps up the chord bar by bar.
+  - **Sub Boom, Downlifter and backup 808**: they start and land on the root.
+  - **Drum fills and rolls**: they climb the chord instead of sliding off-key. When your track has no drums to borrow, the stand-in snare, kick and toms are tuned to the key too.
+- When no key is found (or tuning is **Off**), those sounds use neutral tunings that don't push a key of their own.
+- Click **KEY** to pick the key by hand, go back to **Auto**, or turn tuning **Off**. Your own detected 808 always keeps its real pitch.
   - Auto listens to the chords and to the note the bass / 808 keeps landing on, which is usually the home key. So an A minor beat with a strong E chord or an F# in it still reads as A minor, not E minor.
   - A minor and C major (any minor key and its "relative" major) use exactly the same notes. A song that moves between Am, C and G can honestly read either way, and Auto goes with whichever the bass and the notes lean to. If it shows the other one, click **KEY**: the one with the same notes is right under **Auto**, one click. Your choice is saved with the project.
 - Click the **AUDIO 2** tab to see where each hit was found (pink = snare, yellow = 808, cyan = hats).

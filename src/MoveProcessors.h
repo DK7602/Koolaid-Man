@@ -18,6 +18,7 @@ struct MoveContext
 
     // the song's key root for tuning (0 = unknown / tuning off): pitch class 0..11
     int tonic = -1;
+    bool minor = false;   // the key's chord (a minor or major third), for the sounds that play chords
     double rootHz (double lowHz, double fallbackHz) const { return tonic >= 0 ? pitchClassHz (tonic, lowHz) : fallbackHz; }
 
     // levels of the original build zone, so added sounds sit at the track's level

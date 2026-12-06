@@ -84,6 +84,7 @@ set(KOOLAID_CORE_SOURCES
     src/Model.cpp
     src/DrumDetector.cpp
     src/MoveProcessors.cpp
+    src/SoundDesign.cpp
     src/DropRenderer.cpp
     src/Mastering.cpp
     src/KeyDetector.cpp

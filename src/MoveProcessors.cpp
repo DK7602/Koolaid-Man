@@ -1,5 +1,6 @@
 #include "MoveProcessors.h"
 #include "DrumDetector.h"
+#include "SoundDesign.h"
 #include <juce_dsp/juce_dsp.h>
 #include <signalsmith-stretch/signalsmith-stretch.h>
 
@@ -697,11 +698,22 @@ namespace
             crossfadeInto (b, dry, 0, juce::jmin (n, (int) (0.015 * c.sampleRate)));
     }
 
+    sfx::Key keyOf (const MoveContext& c) { return { c.tonic, c.minor }; }
+
+    /** A fill's pitch climb in steps up the chord (root, third, fifth) rather than a smooth
+        slide, so it stays in key. t: 0..1 through the fill; steps: chord notes to climb (1 or 2).
+        With no key known it climbs a fourth and a fifth (no major / minor colour). */
+    double chordClimb (const MoveContext& c, double t, int steps)
+    {
+        const int notes[3] = { 0, c.tonic < 0 ? 5 : (c.minor ? 3 : 4), 7 };
+        return std::pow (2.0, notes[juce::jlimit (0, steps, (int) (t * (steps + 1)))] / 12.0);
+    }
+
     const Buffer& snareHit (const MoveContext& c, Buffer& fallback)
     {
         if (c.drums != nullptr && c.drums->snare.found && c.drums->snare.oneShot.getNumSamples() > 0)
             return c.drums->snare.oneShot;
-        fallback = synthSnare (c.sampleRate);
+        fallback = sfx::snare (c.sampleRate, keyOf (c));
         return fallback;
     }
 
@@ -709,7 +721,7 @@ namespace
     {
         if (! open && c.drums != nullptr && c.drums->hats.found && c.drums->hats.oneShot.getNumSamples() > 0)
             return c.drums->hats.oneShot;
-        fallback = synthHat (c.sampleRate, open);
+        fallback = sfx::hat (c.sampleRate, open);
         return fallback;
     }
 
@@ -770,7 +782,7 @@ namespace
                     const double t = (bt - startBeat) / regionBeats;
                     const int pos = (int) std::llround (bt * c.samplesPerBeat);
                     const float vel = (float) (0.5 + 0.5 * shapeCurve (m, t, 1.0));
-                    const double rate = std::pow (2.0, (4.0 * t) / 12.0);
+                    const double rate = chordClimb (c, t, 1);
                     addHit (fx, hit, pos, level * vel, rate, (int) (stepBeats * c.samplesPerBeat));
                 }
             }
@@ -785,7 +797,7 @@ namespace
                 const double t = (bt - startBeat) / regionBeats;
                 const double step = (endBeat - bt) <= 1.0 + 1.0e-6 ? 0.125 : 0.25;
                 const int pos = (int) std::llround (bt * c.samplesPerBeat);
-                addHit (fx, hit, pos, level * (float) (0.25 + 0.75 * shapeCurve (m, t, 2.0)), std::pow (2.0, 7.0 * t / 12.0),
+                addHit (fx, hit, pos, level * (float) (0.25 + 0.75 * shapeCurve (m, t, 2.0)), chordClimb (c, t, 2),
                         (int) (step * c.samplesPerBeat));
                 bt += step;
             }
@@ -967,59 +979,6 @@ namespace
         }
     }
 
-    /** PolyBLEP sawtooth (alias-suppressed). */
-    struct BlepSaw
-    {
-        double phase = 0.0;
-        static double blep (double t, double dt)
-        {
-            if (t < dt) { t /= dt; return t + t - t * t - 1.0; }
-            if (t > 1.0 - dt) { t = (t - 1.0) / dt; return t * t + t + t + 1.0; }
-            return 0.0;
-        }
-        float next (double freq, double sr)
-        {
-            const double dt = juce::jlimit (1.0e-6, 0.45, freq / sr);
-            const double v = 2.0 * phase - 1.0 - blep (phase, dt);
-            phase += dt;
-            if (phase >= 1.0) phase -= 1.0;
-            return (float) v;
-        }
-    };
-
-    /** A synthetic crash cymbal: bright noise through a bank of metallic resonances. */
-    Buffer synthCrash (double sr, int len, double decaySeconds, double brightness, juce::uint32 seed)
-    {
-        Buffer out (2, juce::jmax (1, len));
-        const double partials[] = { 3150.0, 4730.0, 5940.0, 7320.0, 8610.0, 10230.0 };
-        for (int ch = 0; ch < 2; ++ch)
-        {
-            juce::Random rng ((juce::int64) seed * 31 + ch * 977 + 5);
-            juce::IIRFilter hp1, hp2, lp;
-            hp1.setCoefficients (juce::IIRCoefficients::makeHighPass (sr, 2800.0));
-            hp2.setCoefficients (juce::IIRCoefficients::makeHighPass (sr, 2800.0));
-            lp.setCoefficients (juce::IIRCoefficients::makeLowPass (sr, juce::jlimit (4000.0, sr * 0.45, 7000.0 + 9000.0 * brightness)));
-            Svf res[6];
-            for (int k = 0; k < 6; ++k) res[k].set (sr, partials[k] * (ch == 0 ? 1.0 : 1.013), 0.08);
-            auto* d = out.getWritePointer (ch);
-            // exp (-t / tau) as a running product (much cheaper than exp() per sample)
-            const double kDecay = std::exp (-1.0 / (decaySeconds * sr)), kAttack = std::exp (-1.0 / (0.002 * sr));
-            double decay = 1.0, attack = 1.0;
-            for (int i = 0; i < len; ++i)
-            {
-                const float nz = rng.nextFloat() * 2.0f - 1.0f;
-                float metal = 0.0f;
-                for (auto& r : res) { float l, b, h; r.process (nz, l, b, h); metal += b; }
-                float v = hp2.processSingleSampleRaw (hp1.processSingleSampleRaw (nz * 0.6f + metal * 0.12f));
-                v = lp.processSingleSampleRaw (v);
-                d[i] = v * (float) (decay * (1.0 - attack));
-                decay *= kDecay;
-                attack *= kAttack;
-            }
-        }
-        return out;
-    }
-
     /** The user's sample as stereo, without the near-silence at its start (and end, if asked). */
     Buffer trimmedSample (const ClipData& s, bool trimEnd)
     {
@@ -1081,55 +1040,14 @@ namespace
         const int n = fx.getNumSamples();
         const int L = juce::jmin (n, toSamples (regionLen (moveLengthBeats (m, c.beatsPerBar, c.bpm()), c), c));
         if (L < 256) return;
-        const double sr = c.sampleRate;
-        Buffer layer (2, L);
+        Buffer layer = sfx::riser (c.sampleRate, L, m.mode, keyOf (c), m.seed, 0.25 * c.samplesPerBeat,
+                                   (double) (c.zoneStartInClip + (n - L)));
+        const int tail = juce::jmin (L / 8, (int) (0.003 * c.sampleRate) + 1);
         for (int ch = 0; ch < 2; ++ch)
         {
-            juce::Random rng ((juce::int64) m.seed * 13 + ch * 101 + 1);
-            Svf bp;
-            BlepSaw saws[3];
-            juce::IIRFilter hp;
-            hp.setCoefficients (juce::IIRCoefficients::makeHighPass (sr, 150.0));
-            Svf toneLp;
             auto* d = layer.getWritePointer (ch);
-            const double sixteenth = 0.25 * c.samplesPerBeat;
             for (int i = 0; i < L; ++i)
-            {
-                const double t = (double) i / L;
-                const float nz = rng.nextFloat() * 2.0f - 1.0f;
-                float v = 0.0f;
-                if ((i & 15) == 0)
-                    bp.set (sr, 250.0 * std::pow (44.0, std::pow (t, 1.3)), m.mode == 2 ? 0.9 : 1.2);
-                float l, b, h;
-                bp.process (nz, l, b, h);
-                if (m.mode == 0)
-                {
-                    v = b * 2.2f;
-                }
-                else if (m.mode == 1)   // uplifter: noise + three detuned saws gliding up
-                {
-                    // in key: start on the root and rise exactly three octaves to land on it again
-                    const double f = c.tonic >= 0 ? c.rootHz (110.0, 180.0) * std::pow (8.0, std::pow (t, 1.4))
-                                                  : 180.0 * std::pow (10.0, std::pow (t, 1.4));
-                    float tone = 0.0f;
-                    const double det[3] = { 1.0, 1.0072, 0.9931 };
-                    for (int k = 0; k < 3; ++k) tone += saws[k].next (f * det[k] * (ch == 0 ? 1.0 : 1.002), sr);
-                    if ((i & 15) == 0) toneLp.set (sr, juce::jmin (sr * 0.45, f * 4.0), 1.0);
-                    float tl, tb, th;
-                    toneLp.process (tone * 0.33f, tl, tb, th);
-                    v = b * 1.4f + tl;
-                }
-                else                    // snare wash: 1/16 noise bursts that blur into a wall of noise
-                {
-                    const double ph = std::fmod ((c.zoneStartInClip + (n - L) + i) / sixteenth, 1.0);
-                    const double tau = 0.08 + 0.9 * std::pow (t, 2.0);
-                    v = b * 2.0f * (float) std::exp (-ph / tau);
-                }
-                v = hp.processSingleSampleRaw (v);
-                const float env = (float) shapeCurve (m, t, 1.6);
-                const int tail = juce::jmin (L / 8, (int) (0.003 * sr) + 1);
-                d[i] = v * env * (i > L - tail ? (float) (L - i) / tail : 1.0f);
-            }
+                d[i] *= (float) shapeCurve (m, (double) i / L, 1.6) * (i > L - tail ? (float) (L - i) / tail : 1.0f);
         }
         addMatched (fx, layer, n - L, L - L / 4, L / 4, c.refRms * (0.35f + 0.75f * m.knob));
     }
@@ -1141,8 +1059,11 @@ namespace
         int L = juce::jmin (n, toSamples (regionLen (moveLengthBeats (m, c.beatsPerBar, c.bpm()), c), c));
         if (m.mode == 1) L = juce::jmin (L, toSamples (2.0, c));
         if (L < 256) return;
-        const double decay = (L / c.sampleRate) * (m.mode == 2 ? 0.55 : 0.35);
-        Buffer crash = synthCrash (c.sampleRate, L, decay, m.mode == 1 ? 1.0 : (m.mode == 2 ? 0.0 : 0.6), m.seed);
+        sfx::CrashSettings cs;
+        cs.decaySeconds = (L / c.sampleRate) * (m.mode == 2 ? 0.55 : 0.35);
+        cs.brightness = m.mode == 1 ? 1.0 : (m.mode == 2 ? 0.1 : 0.6);   // crash, splash, dark wash
+        cs.size = m.mode == 1 ? 0.65 : (m.mode == 2 ? 1.4 : 1.1);
+        Buffer crash = sfx::crash (c.sampleRate, L, cs, keyOf (c), m.seed);
         for (int ch = 0; ch < 2; ++ch)
             std::reverse (crash.getWritePointer (ch), crash.getWritePointer (ch) + L);   // swells into the drop
         const int tail = (int) (0.002 * c.sampleRate);
@@ -2166,17 +2087,8 @@ namespace
             kick = &c.drums->bass.oneShot;
         else
         {
-            // a short synthesised kick
-            const int kn = (int) (0.25 * c.sampleRate);
-            fbK.setSize (2, kn);
-            for (int i = 0; i < kn; ++i)
-            {
-                const double t = i / c.sampleRate;
-                const double f = 50.0 + 110.0 * std::exp (-t * 35.0);
-                const float v = (float) (std::sin (juce::MathConstants<double>::twoPi * f * t) * std::exp (-t * 9.0));
-                fbK.setSample (0, i, v);
-                fbK.setSample (1, i, v);
-            }
+            // the track has no kick to borrow: a synthesised one on the song's root
+            fbK = sfx::kick (c.sampleRate, keyOf (c));
             kick = &fbK;
         }
         const float level = (0.45f + 0.55f * m.knob) * c.refPeak * 0.95f;
@@ -2194,7 +2106,7 @@ namespace
                 for (double bt = 0.0; bt < regionBeats - 1.0e-6;)
                 {
                     const double step = regionBeats - bt <= 1.0 + 1.0e-6 ? 0.125 : 0.25;
-                    addHit (fx, snare, at (bt), level * vel (bt), std::pow (2.0, 3.0 * bt / regionBeats / 12.0), (int) (step * spb));
+                    addHit (fx, snare, at (bt), level * vel (bt), chordClimb (c, bt / regionBeats, 1), (int) (step * spb));
                     bt += step;
                 }
                 break;
@@ -2202,7 +2114,7 @@ namespace
             case 1: // kick run: 1/16 kicks climbing in pitch
             {
                 for (double bt = 0.0; bt < regionBeats - 1.0e-6; bt += 0.25)
-                    addHit (fx, *kick, at (bt), level * vel (bt), std::pow (2.0, 7.0 * bt / regionBeats / 12.0), step16);
+                    addHit (fx, *kick, at (bt), level * vel (bt), chordClimb (c, bt / regionBeats, 2), step16);
                 break;
             }
             case 2: // trap fill: 1/16-triplet hat roll, snare flams on the last three 1/16s
@@ -2218,9 +2130,23 @@ namespace
                 }
                 break;
             }
-            default: // tom fill: the snare tuned down in four steps, like toms going round the kit
+            default: // tom fill: four toms going round the kit
             {
-                const double semis[4] = { -2.0, -5.0, -8.0, -12.0 };
+                if (&snare == &fbS)
+                {
+                    // no drums of the track's own: real toms, tuned to the key's chord
+                    const auto pitches = sfx::tomPitches (keyOf (c));
+                    Buffer toms[4];
+                    for (int k = 0; k < 4; ++k) toms[k] = sfx::tom (c.sampleRate, pitches[(size_t) k]);
+                    for (double bt = 0.0; bt < regionBeats - 1.0e-6; bt += 0.25)
+                    {
+                        const int group = juce::jlimit (0, 3, (int) (bt / regionBeats * 4.0));
+                        addHit (fx, toms[group], at (bt), level * vel (bt), 1.0, (int) (0.5 * spb), group * 0.2f - 0.3f);
+                    }
+                    break;
+                }
+                // the track's own snare, tuned down the chord in four steps (octave, fifth, third, root)
+                const double semis[4] = { 0.0, -5.0, c.minor ? -9.0 : -8.0, -12.0 };
                 for (double bt = 0.0; bt < regionBeats - 1.0e-6; bt += 0.25)
                 {
                     const int group = juce::jlimit (0, 3, (int) (bt / regionBeats * 4.0));
@@ -2384,38 +2310,13 @@ namespace
     void renderDownlifter (const Move& m, const MoveContext& c, Buffer& post, int T)
     {
         const double sr = c.sampleRate;
-        Buffer layer (2, T);
-        layer.clear();
-        const double f0 = c.rootHz (55.0, 55.0) * 2.0;   // the sub starts an octave above the root
+        Buffer layer = sfx::downlifter (sr, T, m.mode, keyOf (c), m.seed);
+        const int atk = (int) (0.004 * sr) + 1;
         for (int ch = 0; ch < 2; ++ch)
         {
-            juce::Random rng ((juce::int64) m.seed * 31 + ch * 7 + 3);
-            Svf bp;
-            juce::IIRFilter hp;
-            hp.setCoefficients (juce::IIRCoefficients::makeHighPass (sr, 90.0));
-            double phase = 0.0;
             float* d = layer.getWritePointer (ch);
-            const int atk = (int) (0.004 * sr) + 1;
             for (int i = 0; i < T; ++i)
-            {
-                const double t = (double) i / T;
-                const float env = (float) (1.0 - shapeCurve (m, t, 0.55)) * (i < atk ? (float) i / atk : 1.0f);
-                float v = 0.0f;
-                if (m.mode != 1)
-                {
-                    if ((i & 15) == 0) bp.set (sr, 9000.0 * std::pow (200.0 / 9000.0, std::pow (t, 0.7)), 1.1);
-                    float l, b, h;
-                    bp.process (rng.nextFloat() * 2.0f - 1.0f, l, b, h);
-                    v += hp.processSingleSampleRaw (b * 2.0f) * (m.mode == 2 ? 0.7f : 1.0f);
-                }
-                if (m.mode != 0)
-                {
-                    const double f = f0 * std::pow (0.25, std::pow (t, 0.8));   // two octaves down
-                    phase += f / sr;
-                    v += (float) std::sin (juce::MathConstants<double>::twoPi * phase) * (m.mode == 2 ? 0.8f : 1.0f);
-                }
-                d[i] = v * env;
-            }
+                d[i] *= (float) (1.0 - shapeCurve (m, (double) i / T, 0.55)) * (i < atk ? (float) i / atk : 1.0f);
         }
         fadeOutEnd (layer, 0, T, (int) (0.01 * sr) + 1);
         addMatched (post, layer, 0, 0, juce::jmax (1, T / 4), c.refRms * (0.35f + 0.75f * m.knob));
@@ -2479,83 +2380,15 @@ void renderAfterDrop (const Move& m, const MoveContext& c, Buffer& post)
 
     if (m.type == MoveType::Boom)
     {
-        Buffer boom (2, T);
-        double phase = 0.0;
-        for (int i = 0; i < T; ++i)
-        {
-            const double t = i / sr;
-            double f, env;
-            // each glides down onto its end note, which is the song's root when the key is known
-            if (m.mode == 1)      { const double e = c.rootHz (36.0, 40.0); f = e + e * 1.125 * std::exp (-t / 0.05); env = std::exp (-t / 0.35); }   // punchy
-            else if (m.mode == 2) { const double e = c.rootHz (26.0, 26.0); f = e + e * 1.77 * std::pow (1.0 - (double) i / T, 1.6); env = std::exp (-t / (T / sr * 0.6)); } // long dive
-            else                  { const double e = c.rootHz (28.0, 30.0); f = e + e * 0.87 * std::exp (-t / 0.35); env = std::exp (-t / 0.9); }   // deep
-            phase += f / sr;
-            const float atk = (float) juce::jmin (1.0, t / 0.002);
-            const float v = (float) std::tanh (1.5 * std::sin (juce::MathConstants<double>::twoPi * phase)) * (float) env * atk;
-            boom.setSample (0, i, v);
-            boom.setSample (1, i, v);
-        }
-        const int rel = juce::jmin (T / 4, (int) (0.05 * sr));
-        boom.applyGainRamp (T - rel, rel, 1.0f, 0.0f);
+        Buffer boom = sfx::subBoom (sr, T, m.mode, keyOf (c));
         addMatched (post, boom, 0, 0, firstHalfSec, juce::jlimit (c.refRms * 0.5f, c.refRms * 1.2f, c.lowRms * 2.0f) * level);
         return;
     }
 
-    // Impact
-    Buffer hit (2, T);
-    hit.clear();
-    if (m.mode != 2)
-    {
-        // transient crack + thump + body
-        for (int ch = 0; ch < 2; ++ch)
-        {
-            juce::Random rng ((juce::int64) m.seed * 7 + ch * 3 + 11);
-            juce::IIRFilter hp, bp;
-            hp.setCoefficients (juce::IIRCoefficients::makeHighPass (sr, 900.0));
-            bp.setCoefficients (juce::IIRCoefficients::makeBandPass (sr, 180.0, 1.0));
-            double phase = 0.0;
-            const double thump = c.rootHz (40.0, 48.0);   // the body of the hit sits on the root
-            // the four exponential envelopes as running products
-            const double k04 = std::exp (-1.0 / (0.04 * sr)), k09 = std::exp (-1.0 / (0.09 * sr)),
-                         k18 = std::exp (-1.0 / (0.18 * sr)), k28 = std::exp (-1.0 / (0.28 * sr));
-            double e04 = 1.0, e09 = 1.0, e18 = 1.0, e28 = 1.0;
-            for (int i = 0; i < juce::jmin (T, (int) (1.2 * sr)); ++i)
-            {
-                const double t = i / sr;
-                const float nz = rng.nextFloat() * 2.0f - 1.0f;
-                phase += (thump + thump * 0.83 * e04) / sr;
-                const float v = hp.processSingleSampleRaw (nz) * (float) e09 * 0.8f
-                              + bp.processSingleSampleRaw (nz) * (float) e18 * 1.5f
-                              + (float) std::sin (juce::MathConstants<double>::twoPi * phase) * (float) e28;
-                hit.setSample (ch, i, v * (float) juce::jmin (1.0, t / 0.0008));
-                e04 *= k04; e09 *= k09; e18 *= k18; e28 *= k28;
-            }
-        }
-    }
-    if (m.mode != 1)
-    {
-        auto crash = synthCrash (sr, T, juce::jmin (2.8, T / sr * 0.45), 0.7, m.seed + 99);
-        hit.addFrom (0, 0, crash, 0, 0, T, 0.9f);
-        hit.addFrom (1, 0, crash, 1, 0, T, 0.9f);
-    }
-    if (m.mode == 2)
-    {
-        // downlifter: a noise sweep falling away from the drop
-        for (int ch = 0; ch < 2; ++ch)
-        {
-            juce::Random rng ((juce::int64) m.seed * 5 + ch + 21);
-            Svf f;
-            for (int i = 0; i < T; ++i)
-            {
-                const double t = (double) i / T;
-                if ((i & 15) == 0) f.set (sr, 9000.0 * std::pow (300.0 / 9000.0, std::pow (t, 0.7)), 1.1);
-                float l, b, h;
-                f.process (rng.nextFloat() * 2.0f - 1.0f, l, b, h);
-                hit.addSample (ch, i, b * 1.6f * (float) std::pow (1.0 - t, 1.5));
-            }
-        }
-    }
-    // a short room on the hit
+    // Impact: punch + sub on the root, a body ringing on the key's chord, the crack, a crash
+    auto h = sfx::impact (sr, T, m.mode, keyOf (c), m.seed);
+    Buffer& hit = h.dry;
+    // a room on everything but the sub
     {
         FdnReverb rv;
         auto st = atmosSettings (0, 0.45f);
@@ -2563,9 +2396,9 @@ void renderAfterDrop (const Move& m, const MoveContext& c, Buffer& post)
         for (int i = 0; i < T; ++i)
         {
             float l, r;
-            rv.process (hit.getSample (0, i), hit.getSample (1, i), l, r);
-            hit.addSample (0, i, l * 0.5f);
-            hit.addSample (1, i, r * 0.5f);
+            rv.process (h.send.getSample (0, i), h.send.getSample (1, i), l, r);
+            hit.addSample (0, i, l * 0.55f);
+            hit.addSample (1, i, r * 0.55f);
         }
     }
     const int rel = juce::jmin (T / 4, (int) (0.08 * sr));

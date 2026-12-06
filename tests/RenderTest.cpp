@@ -9,6 +9,7 @@
 #endif
 #include <map>
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <complex>
 #include "Model.h"
 #include "DropRenderer.h"
 #include "DrumDetector.h"
@@ -18,6 +19,7 @@
 #include "KeyDetector.h"
 #include "LiveEngine.h"
 #include "SectionDetector.h"
+#include "SoundDesign.h"
 
 using namespace km;
 
@@ -205,6 +207,65 @@ static void writeWav (const juce::File& dir, const juce::String& name, const juc
     juce::WavAudioFormat wav;
     auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (24));
     if (w) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+}
+
+/** Of a sound's tonal energy (spectral peaks standing well clear of the noise around them,
+    50 Hz..5 kHz), the share that sits on the given pitch classes. -1 = no tonal peaks at all. */
+static double tonalShare (const juce::AudioBuffer<float>& b, double sr, const std::set<int>& pcs)
+{
+    const int order = juce::jlimit (12, 16, (int) std::lround (std::log2 (sr / 2.0)));
+    const int size = 1 << order;
+    std::vector<float> frame ((size_t) size * 2);
+    std::vector<std::complex<double>> z ((size_t) size);
+    auto magnitudes = [&]   // in-place radix-2 FFT of frame[0..size) -> |X| in frame[0..size/2]
+    {
+        for (int i = 0; i < size; ++i) z[(size_t) i] = frame[(size_t) i];
+        for (int i = 1, j = 0; i < size; ++i)
+        {
+            int bit = size >> 1;
+            for (; j & bit; bit >>= 1) j ^= bit;
+            j ^= bit;
+            if (i < j) std::swap (z[(size_t) i], z[(size_t) j]);
+        }
+        for (int len = 2; len <= size; len <<= 1)
+        {
+            const std::complex<double> wl = std::polar (1.0, -juce::MathConstants<double>::twoPi / len);
+            for (int i = 0; i < size; i += len)
+            {
+                std::complex<double> w (1.0);
+                for (int k = 0; k < len / 2; ++k, w *= wl)
+                {
+                    const auto u = z[(size_t) (i + k)], v = z[(size_t) (i + k + len / 2)] * w;
+                    z[(size_t) (i + k)] = u + v; z[(size_t) (i + k + len / 2)] = u - v;
+                }
+            }
+        }
+        for (int i = 0; i <= size / 2; ++i) frame[(size_t) i] = (float) std::abs (z[(size_t) i]);
+    };
+    double on = 0.0, all = 0.0;
+    const int lo = (int) (50.0 * size / sr), hi = (int) (5000.0 * size / sr);
+    for (int start = 0; start + size <= b.getNumSamples(); start += size / 2)
+    {
+        std::fill (frame.begin(), frame.end(), 0.0f);
+        for (int i = 0; i < size; ++i)
+        {
+            const float w = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) i / (float) (size - 1));
+            for (int ch = 0; ch < b.getNumChannels(); ++ch) frame[(size_t) i] += b.getSample (ch, start + i) * w;
+        }
+        magnitudes();
+        for (int k = juce::jmax (31, lo); k < juce::jmin (hi, size / 2 - 31); ++k)
+        {
+            const float m = frame[(size_t) k];
+            if (m <= frame[(size_t) k - 1] || m < frame[(size_t) k + 1]) continue;
+            double local = 0.0;
+            for (int j = k - 30; j <= k + 30; ++j) local += frame[(size_t) j];
+            if (m < 4.0 * local / 61.0) continue;
+            const int pc = ((int) std::lround (69.0 + 12.0 * std::log2 (k * sr / size / 440.0)) % 12 + 12) % 12;
+            all += (double) m * m;
+            if (pcs.count (pc) > 0) on += (double) m * m;
+        }
+    }
+    return all > 0.0 ? on / all : -1.0;
 }
 
 int main (int argc, char** argv)
@@ -789,6 +850,44 @@ int main (int argc, char** argv)
         const double f = crossings / 2.0 / ((a1 - a0) / sr);
         std::cout << "sub boom in A minor ends at " << juce::String (f, 1) << " Hz (A1 = 55 Hz)\n";
         if (std::abs (f - 55.0) > 2.0) { std::cout << "FAIL: sub boom not tuned to the key\n"; ++failures; }
+    }
+
+
+    // ---- the generated sounds are tuned to the song's key (A minor and C major)
+    {
+        struct K { const char* name; int tonic; bool minor; std::set<int> chord, scale; };
+        const K keys[] = { { "A minor", 9, true, { 9, 0, 4 }, { 9, 11, 0, 2, 4, 5, 7 } },
+                           { "C major", 0, false, { 0, 4, 7 }, { 0, 2, 4, 5, 7, 9, 11 } } };
+        const int L = (int) (sr * 4.0);
+        for (const auto& k : keys)
+        {
+            const sfx::Key key { k.tonic, k.minor };
+            struct S { const char* what; juce::AudioBuffer<float> b; const std::set<int>* pcs; double min; };
+            sfx::CrashSettings cs;
+            cs.decaySeconds = 2.0;
+            std::vector<S> sounds;
+            sounds.push_back ({ "noise riser (chord)", sfx::riser (sr, L, 0, key, 3, sr * 0.125, 0.0), &k.chord, 0.8 });
+            sounds.push_back ({ "snare wash (chord)", sfx::riser (sr, L, 2, key, 3, sr * 0.125, 0.0), &k.chord, 0.75 });
+            sounds.push_back ({ "impact hit (chord)", sfx::impact (sr, L, 1, key, 3).dry, &k.chord, 0.85 });
+            sounds.push_back ({ "noise downlifter (chord)", sfx::downlifter (sr, L, 0, key, 3), &k.chord, 0.8 });
+            sounds.push_back ({ "crash (scale)", sfx::crash (sr, L, cs, key, 3), &k.scale, 0.75 });
+            {
+                juce::AudioBuffer<float> sn (2, L);   // one hit, with room after it for the analysis frames
+                sn.clear();
+                const auto one = sfx::snare (sr, key);
+                for (int ch = 0; ch < 2; ++ch) sn.copyFrom (ch, 0, one, ch, 0, one.getNumSamples());
+                sounds.push_back ({ "fallback snare (chord)", sn, &k.chord, 0.8 });
+            }
+            for (auto& x : sounds)
+            {
+                const float pk = x.b.getMagnitude (0, x.b.getNumSamples());
+                if (pk > 0.0f) x.b.applyGain (0.9f / pk);   // (the raw riser layers are level-matched later)
+                if (pk <= 0.0f || ! checkBuffer (x.b, juce::String ("sound design: ") + x.what)) ++failures;
+                const double share = tonalShare (x.b, sr, *x.pcs);
+                std::cout << k.name << ": " << x.what << " " << juce::String (share * 100.0, 1) << "% of its tones in key\n";
+                if (share < x.min) { std::cout << "FAIL: " << x.what << " not tuned to " << k.name << "\n"; ++failures; }
+            }
+        }
     }
 
     // ---- FX moves on white noise (for listening / analysis of the sweeps)

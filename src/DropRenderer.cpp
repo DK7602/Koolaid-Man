@@ -193,6 +193,7 @@ namespace
         {
             const auto key = model.effectiveKey (analysis != nullptr ? analysis->key : KeyInfo {});
             ctx.tonic = key.found ? key.tonic : -1;
+            ctx.minor = key.minor;
         }
         measureLevels (main, sr, ctx);
         const juce::AudioBuffer<float> original (main);
