@@ -60,7 +60,7 @@ KoolaidProcessor::KoolaidProcessor()
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       instanceId ([] { static std::atomic<int> n { 0 }; return ++n; }())
 {
-    km::diag::write ("#" + juce::String (instanceId) + " plug-in created (" + juce::String (getWrapperTypeDescription (wrapperType)) + ")");
+    km::diag::write ("#" + juce::String (instanceId) + " plug-in created (" + juce::String (getWrapperTypeDescription (wrapperType)) + ", version " JucePlugin_VersionString ")");
     addParameter (outputParam = new juce::AudioParameterFloat (juce::ParameterID { "previewLevel", 1 }, "Preview Level",
                                                                juce::NormalisableRange<float> (-24.0f, 12.0f, 0.1f), 0.0f,
                                                                juce::AudioParameterFloatAttributes().withLabel ("dB")));

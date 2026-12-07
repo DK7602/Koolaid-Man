@@ -1152,7 +1152,7 @@ void KoolaidEditor::showGearMenu()
         else if (r == 51) { proc.clearSlot (1); refreshAll(); }
         else if (r == 60)
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "KOOLAID MAN",
-                "Beat-Drop Creator v" JucePlugin_VersionString "\n\n"
+                "Beat-Drop Creator\nVersion " JucePlugin_VersionString "\n\n"
                 "1. Drag in the bars before your drop (or CAPTURE them).\n"
                 "2. Build the drop from the moves stack - or hit ROLL.\n"
                 "3. Preview in sync with your session.\n"
