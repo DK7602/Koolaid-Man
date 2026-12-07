@@ -1904,6 +1904,78 @@ void KoolaidProcessor::applyTransitionTemplate (const TransitionTemplate& t)
     modelChanged (false);
 }
 
+std::pair<int, int> KoolaidProcessor::sectionsAround (double seam) const
+{
+    const auto secs = getSections();
+    for (int i = 1; i < (int) secs.size(); ++i)
+        if (std::abs (secs[(size_t) i].start - seam) < 1.0)
+            return { i - 1, i };
+    return { -1, -1 };
+}
+
+int KoolaidProcessor::copyTransitionTo (const std::vector<int>& ids, const std::vector<double>& newSeams)
+{
+    const double clipBeats = model.clipLengthBeats();
+    if (clipBeats <= 0.0) return 0;
+    const Transition src = activeTransition();
+    const double outBeats = src.zoneEnd - src.zoneStart;
+    auto copyOnto = [&] (Transition& t)
+    {
+        t.kind = src.kind;
+        t.moves = src.moves;
+        t.tension = src.tension;
+        t.presetName = src.presetName;
+        t.presetDirty = src.presetDirty;
+        t.zoneStart = t.zoneEnd - outBeats;   // the same lengths, on its own seam
+        t.inBeats = src.inBeats;
+    };
+    std::vector<int> targets;
+    for (auto& t : model.others)
+        if (t.id != src.id && std::find (ids.begin(), ids.end(), t.id) != ids.end())
+        {
+            copyOnto (t);
+            targets.push_back (t.id);
+        }
+    // new transitions on the section lines that have none
+    int nextId = model.transitionId;
+    for (auto& o : model.others) nextId = juce::jmax (nextId, juce::jmin (o.id, 1000000));
+    for (double seam : newSeams)
+    {
+        if (! (seam > 0.25 && seam < clipBeats)) continue;
+        const auto all = getTransitions();
+        const bool taken = std::any_of (all.begin(), all.end(), [seam] (const Transition& t)
+                                        { return seam > t.zoneStart - 1.0e-6 && seam < t.endBeats() + 1.0e-6; });
+        if (taken) continue;
+        Transition t;
+        t.id = ++nextId;
+        t.zoneEnd = seam;
+        copyOnto (t);
+        model.others.push_back (t);
+        targets.push_back (t.id);
+    }
+    const int changed = (int) targets.size();
+    if (changed == 0) return 0;
+    // fit each one into its room, in time order, against everything else in the song
+    std::vector<size_t> order (model.others.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::sort (order.begin(), order.end(), [this] (size_t a, size_t b) { return model.others[a].zoneEnd < model.others[b].zoneEnd; });
+    for (auto i : order)
+    {
+        auto& t = model.others[i];
+        if (std::find (targets.begin(), targets.end(), t.id) == targets.end()) continue;
+        std::vector<Transition> rest;
+        rest.push_back (src);
+        for (size_t j = 0; j < model.others.size(); ++j)
+            if (j != i) rest.push_back (model.others[j]);
+        fitTransition (t.zoneStart, t.zoneEnd, t.inBeats, rest, clipBeats);
+    }
+    restoreMissingSamples();
+    lastEditTime = 0;   // one undo step
+    modelChanged (false);
+    if (onModelReplaced) onModelReplaced();
+    return changed;
+}
+
 void KoolaidProcessor::varyTransition()
 {
     model.moves = varyMoves (model.moves, rng);

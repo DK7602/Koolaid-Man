@@ -28,7 +28,7 @@ public:
     void mouseExit (const juce::MouseEvent&) override;
 
     /** Where the controls are (for tests and the snapshot tool). */
-    enum Control { addBtn = 0, prevBtn, infoBox, nextBtn, kindBox, inBox, templatesBtn, variationBtn, sectionsBtn, deleteBtn, numControls };
+    enum Control { addBtn = 0, prevBtn, infoBox, nextBtn, kindBox, inBox, templatesBtn, copyBtn, variationBtn, sectionsBtn, deleteBtn, numControls };
     juce::Rectangle<float> controlBounds (Control c) const { return controls[(size_t) c]; }
 
 private:
@@ -57,6 +57,7 @@ private:
     void showSectionsMenu();
     void showAddMenu();
     void showTemplatesMenu();
+    void showCopyMenu();
     void addSongBMenu (juce::PopupMenu&);
     void handleSongBItem (int);
     std::unique_ptr<juce::FileChooser> chooser;

@@ -59,14 +59,15 @@ void TransitionView::layoutControls()
     auto take = [&] (float w) { juce::Rectangle<float> r (x, y, w, controlsH); x += w + 8.0f; return r; };
     controls[addBtn] = take (160.0f);
     controls[prevBtn] = take (34.0f);
-    controls[infoBox] = take (262.0f);
+    controls[infoBox] = take (214.0f);
     controls[nextBtn] = take (34.0f);
-    controls[kindBox] = take (156.0f);
-    controls[inBox] = take (128.0f);
-    controls[templatesBtn] = take (150.0f);
-    controls[variationBtn] = take (124.0f);
-    controls[sectionsBtn] = take (140.0f);
-    controls[deleteBtn] = take (96.0f);
+    controls[kindBox] = take (138.0f);
+    controls[inBox] = take (126.0f);
+    controls[templatesBtn] = take (134.0f);
+    controls[copyBtn] = take (110.0f);
+    controls[variationBtn] = take (108.0f);
+    controls[sectionsBtn] = take (132.0f);
+    controls[deleteBtn] = take (80.0f);
 }
 
 juce::Rectangle<float> TransitionView::displayArea() const { return { 2.0f, 5.0f, (float) getWidth() - 4.0f, (float) getHeight() - 7.0f }; }
@@ -387,6 +388,7 @@ void TransitionView::paint (juce::Graphics& g)
     pill (kindBox, "KIND: " + km::transitionKindShort (m.kind) + "  v", true, false);
     pill (inBox, "IN: " + (m.inBeats < 0.01 ? juce::String ("NONE") : km::formatLength (m.inBeats, bpb)) + "  v", true, false);
     pill (templatesBtn, "TEMPLATES  v", true, false);
+    pill (copyBtn, "COPY TO  v", n > 1 || ! proc.getSections().empty(), false);
     pill (variationBtn, "VARIATION", ! m.moves.empty(), false);
     pill (sectionsBtn, juce::String (proc.areSectionsManual() ? "MANUAL MAP" : (proc.areSectionsEdited() ? "AUTO MAP*" : "AUTO MAP")) + "  v", true, false);
     pill (deleteBtn, "DELETE", n > 1, false);
@@ -457,6 +459,7 @@ void TransitionView::mouseMove (const juce::MouseEvent& e)
                                                      "Up (build into), Down (break out) or Switch (same energy)",
                                                      "How far into the new section the IN moves reach",
                                                      "51 ready-made transitions in 14 genres, an Up, a Down and a Switch for each",
+                                                     "Copy this transition (its kind, moves and lengths) to others: every VERSE > DROP line, every transition, or one you pick",
                                                      "The same moves with fresh settings - keep pressing until it's right (locked moves stay)",
                                                      "The song's parts: find them again, or put a transition on every line",
                                                      "Delete this transition" };
@@ -582,6 +585,7 @@ void TransitionView::clickControl (Control c)
         case inBox:       showInMenu(); break;
         case sectionsBtn: showSectionsMenu(); break;
         case templatesBtn: showTemplatesMenu(); break;
+        case copyBtn:     showCopyMenu(); break;
         case variationBtn:
             if (! proc.getModel().moves.empty())
             {
@@ -853,6 +857,91 @@ void TransitionView::showTemplatesMenu()
         if (r < 1 || r > (int) list.size()) return;
         proc.applyTransitionTemplate (list[(size_t) r - 1]);
         songChanged();
+    });
+}
+
+//==============================================================================
+// COPY TO: the edited transition onto others - every one on the same kind of section line
+// (VERSE > DROP...), every one in the song, or one you pick
+void TransitionView::showCopyMenu()
+{
+    const auto& m = proc.getModel();
+    const auto secs = proc.getSections();
+    const auto all = proc.getTransitions();
+    const auto names = km::sectionLabelNames();
+    auto pairOf = [&] (double seam) -> std::pair<int, int>
+    {
+        const auto ab = proc.sectionsAround (seam);
+        if (ab.first < 0) return { -1, -1 };
+        return { (int) secs[(size_t) ab.first].label, (int) secs[(size_t) ab.second].label };
+    };
+    auto lineName = [&] (std::pair<int, int> p)
+    {
+        return names[juce::jlimit (0, names.size() - 1, p.first)] + " > " + names[juce::jlimit (0, names.size() - 1, p.second)];
+    };
+    const auto mine = pairOf (m.zoneEnd);
+
+    std::vector<int> others, sameLine;
+    for (auto& t : all)
+    {
+        if (t.id == m.transitionId) continue;
+        others.push_back (t.id);
+        if (mine.first >= 0 && pairOf (t.zoneEnd) == mine) sameLine.push_back (t.id);
+    }
+    // the same kind of section line, with no transition on it yet
+    std::vector<double> emptyLines, emptySameLines;
+    for (int i = 1; i < (int) secs.size(); ++i)
+    {
+        const double seam = secs[(size_t) i].start;
+        const bool taken = std::any_of (all.begin(), all.end(), [seam] (const km::Transition& t)
+                                        { return seam > t.zoneStart - 1.0e-6 && seam < t.endBeats() + 1.0e-6; });
+        if (taken) continue;
+        emptyLines.push_back (seam);
+        if (mine.first >= 0 && std::make_pair ((int) secs[(size_t) i - 1].label, (int) secs[(size_t) i].label) == mine)
+            emptySameLines.push_back (seam);
+    }
+
+    const juce::String what = km::transitionKindShort (m.kind) + " " + km::formatBarPosition (m.zoneEnd, m, false);
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("COPY THIS TRANSITION (" + what + ") TO...");
+    auto count = [] (size_t n, const char* one, const char* many) { return juce::String ((int) n) + " " + (n == 1 ? one : many); };
+    if (mine.first >= 0)
+    {
+        const auto line = lineName (mine);
+        menu.addItem (1, "Every other " + line + " transition (" + count (sameLine.size(), "transition", "transitions") + ")", ! sameLine.empty());
+        menu.addItem (2, "Every " + line + " line, adding transitions where there are none ("
+                           + count (sameLine.size() + emptySameLines.size(), "line", "lines") + ")",
+                      ! emptySameLines.empty());
+    }
+    else
+    {
+        menu.addItem (-1, "(This one isn't on a section line, so there's no 'same kind' to copy to)", false);
+    }
+    menu.addItem (3, "Every other transition in the song (" + count (others.size(), "transition", "transitions") + ")", ! others.empty());
+    menu.addItem (4, "Every section line in the song, adding transitions where there are none ("
+                       + count (others.size() + emptyLines.size(), "line", "lines") + ")", ! emptyLines.empty());
+    juce::PopupMenu one;
+    for (auto& t : all)
+    {
+        if (t.id == m.transitionId) continue;
+        const auto p = pairOf (t.zoneEnd);
+        one.addItem (1000 + t.id, km::transitionKindShort (t.kind) + " at " + km::formatBarPosition (t.zoneEnd, m, false)
+                                  + (p.first >= 0 ? "   (" + lineName (p) + ")" : juce::String()) + "   - " + t.presetName);
+    }
+    menu.addSubMenu ("Just One...", one, ! others.empty());
+    menu.addSeparator();
+    menu.addItem (-1, "Copies the kind, every move, the OUT and IN lengths. Each copy stays on its own line. (Undo takes it back.)", false);
+
+    menu.showMenuAsync (menuOptionsFor (this), [this, sameLine, others, emptyLines, emptySameLines] (int r)
+    {
+        int done = 0;
+        if (r == 1) done = proc.copyTransitionTo (sameLine);
+        else if (r == 2) done = proc.copyTransitionTo (sameLine, emptySameLines);
+        else if (r == 3) done = proc.copyTransitionTo (others);
+        else if (r == 4) done = proc.copyTransitionTo (others, emptyLines);
+        else if (r >= 1000) done = proc.copyTransitionTo ({ r - 1000 });
+        else return;
+        if (done > 0) songChanged();
     });
 }
 

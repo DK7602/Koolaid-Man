@@ -60,6 +60,16 @@ When **SYNC** (next to TEMPO) is lit, Koolaid Man follows your DAW's tempo and t
 
 Turn SYNC off to set them by hand: drag the tempo number up and down (hold **Shift** for fine steps), double-click it to type a value, and click the **BAR** box to choose a time signature. The audio you load should be at the tempo shown, so the bar lines match the music.
 
+## Songs whose tempo changes (a tempo track)
+
+If your project has a **tempo track** (say 148 BPM, then 136 from bar 101), Koolaid Man learns it from Cubase as the song plays. Plug-ins are only told the tempo at the playhead, so **play the song once from the start through each tempo change** with SYNC lit. Koolaid Man works out exactly where each change happens and snaps it to the grid. The tempo box then shows both tempos (**148>136**); hover over it to see every change and the bar it's on.
+
+From then on every bar line, section, transition, drum hit, effect and the in-sync preview follows the tempo track, before and after the change. The tempo map is saved with your project. Transitions that sit before the change aren't affected.
+
+- **Edited the tempo track?** Play through the part you changed. What Koolaid Man hears replaces what it knew for that stretch. If you change a tempo while Cubase is stopped, it's picked up as soon as the cursor sits in that part of the song.
+- **Re-exported the song after changing its tempo?** Load it again with the same file name (your transitions and section map stay), then play through the change once.
+- **Want one tempo again?** Click the **BAR** box (time signature) and choose **Forget The Tempo Changes**.
+
 # The Build Zone
 
 The pink **PRE-DROP (BUILD ZONE)** is the part of your audio that gets turned into the build. Its **right edge is the drop**: the moment the beat comes back in.
@@ -285,6 +295,13 @@ Click **TRANSITIONS** next to TIMELINE. You see the whole song:
   - **KIND**: UP, DOWN or SWITCH. *Start over with its moves* also loads that kind's starting moves.
   - **IN**: how far into the new part the IN moves reach (none, a beat, half a bar, 1, 2 or 4 bars).
   - **TEMPLATES**: 51 ready-made transitions for trap, drill, hip-hop, R&B, pop, EDM, house, techno, bass, drum & bass, afrobeats, latin, lo-fi and rock (an UP, a DOWN and a SWITCH for each). Templates for the kind you're on come first. A template keeps where your seam is and brings its own OUT and IN lengths.
+  - **COPY TO**: puts the transition you're editing on other transitions in one go: its kind, every move and its settings, and its OUT and IN lengths. Each copy stays on its own line and fits into the room it has. Choose:
+    - **Every other VERSE > DROP transition**: every transition on the same kind of section line as this one (the names come from your section map).
+    - **Every VERSE > DROP line, adding transitions where there are none**: the same, and lines of that kind without a transition get one.
+    - **Every other transition in the song**, or **every section line in the song**.
+    - **Just One...**: pick a single transition.
+
+    Undo takes the whole copy back in one step. Copies are separate after that: change one and the others stay as they are. Use COPY TO again to update them.
   - **VARIATION**: the same moves with fresh settings. Keep pressing until it's right; locked moves stay as they are.
   - **DELETE**: removes the transition you're editing (a song keeps at least one).
 

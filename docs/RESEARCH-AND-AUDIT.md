@@ -180,6 +180,8 @@ The gaps listed in Part 2 still apply. Above all, **nobody has listened yet**. T
 | **Templates / Variation** | 51 transitions across 14 genres (Trap, Drill, Hip-Hop, R&B, Pop, EDM, House, Techno, Bass, Drum & Bass, Afrobeats, Latin, Lo-Fi, Rock), an Up, a Down and a Switch for each; Variation re-rolls the settings (locked moves stay). |
 | **Export / LAUNCH** | Export just the edited transition (or its stems); LAUNCH plays it from the next bar line (pad, MIDI G#1 or an automatable parameter). |
 | **Song B** | Switch into a second song or beat on a seam: tempo detected and stretched (same pitch), key shift, loudness matched, cut or mixed in under the OUT part. |
+| **Tempo tracks** | A song whose tempo changes part-way (a DAW tempo track): the change points are learned as the DAW plays (from how far the transport moves between two audio blocks, snapped to the 1/16 grid), and every bar, section, drum hit, transition and the in-sync preview follows them. Saved with the project. |
+| **COPY TO** | The edited transition onto every other one on the same kind of section line (e.g. VERSE > DROP), adding transitions on such lines that have none, onto every transition, or onto one you pick; each copy stays on its own seam and is fitted into its room; one undo step. |
 
 ### How it was checked (all automated, run in CI)
 
@@ -192,6 +194,8 @@ The gaps listed in Part 2 still apply. Above all, **nobody has listened yet**. T
 | Section map | A synthetic song with known parts: every line and label right at 44.1, 48 and 96 kHz, with or without the drum analysis |
 | Templates | All 51 render cleanly and change their bars; every genre has all three kinds; Variation keeps the move types and locked moves |
 | Export / LAUNCH | The transition export is exactly its bars of the render; LAUNCH waits for the bar line, plays sample-aligned, then hands back |
+| Tempo tracks | Map maths round-trip; a change point is found exactly on the grid (and within 0.002 beats off it) from block-by-block tempos; learning / re-hearing / editing a tempo track; a 148 > 136 song: snares on the grid in both parts (32/32), transitions after and across the change render on their bars and leave the audio before them untouched; host test: a 130 > 110 tempo track learned while playing, unchanged when played again, the in-sync preview sample-exact after the change, saved with the project. Songs with one tempo render bit-for-bit as before |
+| COPY TO | Adds copies on the other VERSE > DROP lines with the same kind, moves and lengths; copies onto a picked transition and fits it after its neighbour; one undo step; rendered |
 | Song B | Tempo of 97 / 130 / 150 BPM beats found within 0.05 BPM at three sample rates; B lands at the song's tempo, keeps its pitch, takes a key shift (494 Hz for +2 st), comes in within 0.5 dB of the song's loudness, no clicks at the seam (cut or blend); saved / reloaded |
 | Damaged projects | 60 more, built from a project with transitions, a section map and Song B: every property set to NaN / infinity / huge / negative / text, children dropped or doubled. **2 bugs found and fixed** (below); now no crash, sane tempo and transitions, finite audio |
 | Closing mid-render | At 96 kHz on a 4-minute capture, the render thread now stops in **under a second** (it now also stops inside the drum analysis, pitch shift, stretch, filter and reverb) |
@@ -202,6 +206,7 @@ The gaps listed in Part 2 still apply. Above all, **nobody has listened yet**. T
 | Problem | Fix |
 |---|---|
 | A transition's export could come out a bar long at some tempos (a few samples of rounding) | Rounding tolerance in samples |
+| **A DAW tempo track re-gridded the whole song**: SYNC copied the tempo at the playhead onto the entire clip, so playing past a 148 > 136 change moved every bar line, section and transition | A learned tempo map that the whole engine follows |
 | Two quick transition edits were merged into one undo step | Adding, removing or changing a transition is always its own undo step |
 | The section map called a busy snare-roll build a drop (44.1 kHz) | A part is a drop mostly by loudness |
 | Tempo detection on short loops (and 150 read as 75 BPM) | Comb-filter beat tracking with a beats-only octave check; Song B takes the octave nearest your song's tempo |

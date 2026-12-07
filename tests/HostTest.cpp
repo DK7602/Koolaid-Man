@@ -658,6 +658,62 @@ public:
             q.releaseResources();
         }
 
+        // ---- COPY TO: the edited transition onto the other VERSE > DROP lines
+        {
+            KoolaidProcessor q;
+            q.setRateAndBufferSizeDetails (sr, 512);
+            q.prepareToPlay (sr, 512);
+            juce::String er;
+            q.loadAudioFile (wav, 0, er);
+            q.getModel().bpm = bpm;
+            q.getModel().zoneStart = 28.0;   // the only transition, out of the way at the end
+            q.getModel().zoneEnd = 32.0;
+            q.modelChanged (false);
+            waitForRender (q);
+            std::vector<km::Section> secs (4);
+            const km::SectionLabel labels[] = { km::SectionLabel::Verse, km::SectionLabel::Drop, km::SectionLabel::Verse, km::SectionLabel::Drop };
+            for (int i = 0; i < 4; ++i) { secs[(size_t) i].start = 8.0 * i; secs[(size_t) i].label = labels[i]; }
+            q.setSections (secs);
+            const int old = q.getActiveTransitionId();
+            const int a = q.addTransition (8.0, km::TransitionKind::Up);
+            q.removeTransition (old);
+            const km::TransitionTemplate* tpl = nullptr;
+            for (auto& t : km::transitionTemplates())
+                if (t.kind == km::TransitionKind::Up && t.outBars <= 2.0) { tpl = &t; break; }
+            check (a > 0 && tpl != nullptr && q.getTransitions().size() == 1, "COPY TO: one transition on the first VERSE > DROP line");
+            if (tpl != nullptr) q.applyTransitionTemplate (*tpl);
+            const auto src = q.activeTransition();
+            check (q.sectionsAround (8.0) == std::make_pair (0, 1) && q.sectionsAround (24.0) == std::make_pair (2, 3)
+                       && q.sectionsAround (12.0).first < 0, "the section lines around a seam");
+
+            check (q.copyTransitionTo ({}, { 24.0 }) == 1, "COPY TO adds a transition on the other VERSE > DROP line");
+            auto all = q.getTransitions();
+            bool same = all.size() == 2 && all[1].zoneEnd == 24.0 && all[1].kind == src.kind && all[1].moves == src.moves
+                     && std::abs ((all[1].zoneEnd - all[1].zoneStart) - (src.zoneEnd - src.zoneStart)) < 1.0e-9
+                     && all[1].presetName == src.presetName && q.getActiveTransitionId() == a;
+            check (same, "...with the same kind, moves and OUT length, on its own line (and the copy stays selected)");
+            q.undo();
+            check (q.getTransitions().size() == 1, "undo takes the copy back in one step");
+
+            const int d = q.addTransition (16.0, km::TransitionKind::Down);
+            q.selectTransition (a);
+            q.getModel().inBeats = 4.0;
+            q.modelChanged (true);
+            const double endA = q.activeTransition().endBeats(), outA = q.getModel().zoneEnd - q.getModel().zoneStart;
+            check (q.copyTransitionTo ({ d }) == 1, "COPY TO one transition you pick");
+            all = q.getTransitions();
+            const km::Transition* dt = nullptr;
+            for (auto& t : all) if (t.id == d) dt = &t;
+            check (dt != nullptr && dt->kind == km::TransitionKind::Up && dt->moves == q.getModel().moves && dt->zoneEnd == 16.0
+                       && std::abs (dt->zoneStart - juce::jmax (endA, 16.0 - outA)) < 1.0e-9,
+                   "...it becomes the same transition, fitted after the one before it (OUT from "
+                       + (dt != nullptr ? km::formatBarPosition (dt->zoneStart, q.getModel()) : juce::String ("?")) + ")");
+            waitForRender (q);
+            auto r = q.getResult();
+            check (r != nullptr && r->zones.size() == 2, "the copies are rendered");
+            q.releaseResources();
+        }
+
         // ---- a DAW tempo track: 130 BPM, then 110 from the clip's bar 3. Koolaid Man hears it
         //      as the DAW plays through it, puts the change in the right place, keeps it in the
         //      project, and the in-sync preview follows it.

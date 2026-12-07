@@ -175,6 +175,14 @@ public:
     km::Transition activeTransition() const;
     /** Loads a ready-made transition into the edited one (keeps where its seam is). */
     void applyTransitionTemplate (const km::TransitionTemplate&);
+    /** COPY TO: puts the edited transition's sound (kind, moves, tension macro, OUT and IN
+        lengths, preset name) on other transitions, each staying on its own seam and fitted
+        into the room it has. 'ids' are existing transitions; 'newSeams' (beats) are section
+        lines without one, which get a new transition. One undo step. Returns how many changed. */
+    int copyTransitionTo (const std::vector<int>& ids, const std::vector<double>& newSeams = {});
+    /** The section line a transition's seam sits on: { section before, section after }, or
+        { -1, -1 } when it isn't on one (within a beat). */
+    std::pair<int, int> sectionsAround (double seamBeats) const;
     /** VARIATION: the same moves with fresh settings (locked moves stay as they are). */
     void varyTransition();
 
