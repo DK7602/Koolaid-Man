@@ -249,8 +249,20 @@ KoolaidEditor::KoolaidEditor (KoolaidProcessor& p) : AudioProcessorEditor (p), p
         for (int i = 0; i < 7; ++i)
             menu.addItem (i + 1, juce::String (sigs[i].first) + "/" + juce::String (sigs[i].second), ! m.tempoSync,
                           m.tsNum == sigs[i].first && m.tsDen == sigs[i].second);
+        if (m.hasTempoChanges())
+        {
+            menu.addSeparator();
+            menu.addItem (100, "Forget The Tempo Changes (" + m.tempoText() + ")");
+        }
         menu.showMenuAsync (menuOptionsFor (&timeSigBox), [this, sigs] (int r)
         {
+            if (r == 100)
+            {
+                // one tempo again (the one at the start); a tempo track is learned again as the DAW plays
+                proc.getModel().tempoChanges.clear();
+                zoneEdited();
+                return;
+            }
             if (r <= 0) return;
             proc.getModel().tsNum = sigs[r - 1].first;
             proc.getModel().tsDen = sigs[r - 1].second;
@@ -694,8 +706,25 @@ void KoolaidEditor::refreshAll()
     auto& s = proc.getSettings();
 
     presetName.setText (presetDisplayName());
-    tempoBox.setText (juce::String (m.bpm, 2));
-    tempoBox.setTooltip (m.tempoSync ? "Following your DAW's tempo (turn SYNC off to set it by hand)" : "Drag up/down or double-click to type the tempo");
+    tempoBox.setText (m.hasTempoChanges() ? m.tempoText() : juce::String (m.bpm, 2));
+    {
+        juce::String tip = m.tempoSync ? "Following your DAW's tempo (turn SYNC off to set it by hand)" : "Drag up/down or double-click to type the tempo";
+        if (m.hasTempoChanges())
+        {
+            // the tempo track as Koolaid Man heard it, change by change
+            tip << "\n\nTempo track (learned as your DAW played):\n" << formatBarPosition (0.0, m, false) << ": "
+                << juce::String (m.bpm, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") << " BPM";
+            int shown = 0;
+            for (const auto& c : m.tempoChanges)
+            {
+                if (++shown > 12) { tip << "\n..."; break; }
+                tip << "\n" << formatBarPosition (c.beat, m, true) << ": "
+                    << juce::String (c.bpm, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") << " BPM";
+            }
+            if (! m.tempoSync) tip << "\n(dragging the number changes the tempo at the start)";
+        }
+        tempoBox.setTooltip (tip);
+    }
     tempoBox.setMouseCursor (m.tempoSync ? juce::MouseCursor::NormalCursor : juce::MouseCursor::UpDownResizeCursor);
     syncBtn.setLit (m.tempoSync);
     timeSigBox.setText (juce::String (m.tsNum) + "/" + juce::String (m.tsDen));

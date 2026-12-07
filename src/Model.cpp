@@ -606,7 +606,208 @@ double DropModel::clipLengthBeats() const
 {
     if (music == nullptr || music->sampleRate <= 0)
         return 0.0;
-    return music->audio.getNumSamples() / samplesPerBeat (music->sampleRate);
+    if (tempoChanges.empty()) return music->audio.getNumSamples() / samplesPerBeat (music->sampleRate);
+    return sampleToBeat ((double) music->audio.getNumSamples(), music->sampleRate);
+}
+
+double DropModel::bpmAt (double beat) const noexcept
+{
+    double t = bpm;
+    for (const auto& c : tempoChanges)
+    {
+        if (c.beat > beat) break;
+        t = c.bpm;
+    }
+    return juce::jmax (1.0, t);
+}
+
+double tempoSecondsAt (double bpm, const std::vector<TempoChange>& changes, double beat) noexcept
+{
+    double at = 0.0, sec = 0.0, t = juce::jmax (1.0, bpm);
+    if (changes.empty()) return beat * 60.0 / t;
+    // (before the start, negative beats, the first tempo carries on backwards)
+    for (const auto& c : changes)
+    {
+        if (c.beat >= beat) break;
+        sec += (c.beat - at) * 60.0 / t;
+        at = c.beat;
+        t = juce::jmax (1.0, c.bpm);
+    }
+    return sec + (beat - at) * 60.0 / t;
+}
+
+double tempoBeatAtSeconds (double bpm, const std::vector<TempoChange>& changes, double seconds) noexcept
+{
+    double at = 0.0, sec = 0.0, t = juce::jmax (1.0, bpm);
+    if (changes.empty()) return seconds * t / 60.0;
+    for (const auto& c : changes)
+    {
+        const double next = sec + (c.beat - at) * 60.0 / t;
+        if (next >= seconds) break;
+        sec = next;
+        at = c.beat;
+        t = juce::jmax (1.0, c.bpm);
+    }
+    return at + (seconds - sec) * t / 60.0;
+}
+
+double tempoChangePoint (double p0, double p1, double bpm0, double bpm1, double seconds) noexcept
+{
+    if (! (bpm0 > 0.0 && bpm1 > 0.0) || p1 <= p0) return p1;
+    const double a = 60.0 / bpm0, b = 60.0 / bpm1;   // seconds per beat before / after
+    if (std::abs (a - b) < 1.0e-12) return p1;
+    // seconds = (x - p0) a + (p1 - x) b
+    double x = juce::jlimit (p0, p1, (seconds + p0 * a - p1 * b) / (a - b));
+    const double tol = juce::jmax (0.03, 0.25 * (p1 - p0));
+    const double q = std::round (x * 4.0) / 4.0;
+    if (q >= p0 - tol && q <= p1 + tol) return q;
+    return std::round (x * 1024.0) / 1024.0;
+}
+
+void TempoLearner::start (double ppq, double bpm)
+{
+    pass = {};
+    pass.from = pass.to = ppq;
+    pass.startBpm = bpm;
+    pass.open = true;
+    started = changed = true;
+}
+
+void TempoLearner::progress (double ppq, double bpm)
+{
+    if (! started || ! pass.open) { start (ppq, bpm); return; }
+    const double now = pass.changes.empty() ? pass.startBpm : pass.changes.back().bpm;
+    if (std::abs (now - bpm) > 1.0e-6)
+        change (ppq, bpm);   // a change we didn't hear (a message was lost): put it here
+    if (ppq > pass.to) { pass.to = ppq; changed = true; }
+}
+
+void TempoLearner::change (double ppq, double bpm)
+{
+    if (! started || ! pass.open) { start (ppq, bpm); return; }
+    if (ppq <= pass.from + 1.0e-9) { pass.startBpm = bpm; pass.changes.clear(); }
+    else
+    {
+        while (! pass.changes.empty() && pass.changes.back().beat >= ppq - 1.0e-9)
+            pass.changes.pop_back();   // the same 1/16 (a tempo ramp): the latest tempo wins
+        const double now = pass.changes.empty() ? pass.startBpm : pass.changes.back().bpm;
+        if (std::abs (now - bpm) > 1.0e-6 && pass.changes.size() < 4000)
+            pass.changes.push_back ({ ppq, bpm });
+    }
+    pass.to = juce::jmax (pass.to, ppq);
+    changed = true;
+}
+
+void TempoLearner::end (double ppq)
+{
+    if (! started || ! pass.open) return;
+    pass.to = juce::jmax (pass.to, ppq);
+    pass.open = false;
+    changed = true;
+}
+
+namespace
+{
+    void tidyTempo (double& bpm, std::vector<TempoChange>& changes)
+    {
+        std::stable_sort (changes.begin(), changes.end(), [] (const auto& a, const auto& b) { return a.beat < b.beat; });
+        std::vector<TempoChange> out;
+        double prev = bpm;
+        for (const auto& c : changes)
+        {
+            if (! std::isfinite (c.beat) || ! std::isfinite (c.bpm) || c.bpm < 20.0 || c.bpm > 400.0) continue;
+            if (c.beat <= 1.0e-9) { bpm = c.bpm; prev = bpm; out.clear(); continue; }   // folds into the start
+            if (! out.empty() && c.beat - out.back().beat < 1.0e-6)
+            {
+                out.pop_back();   // two at one point: the later one wins
+                prev = out.empty() ? bpm : out.back().bpm;
+            }
+            if (std::abs (c.bpm - prev) < 1.0e-4) continue;
+            out.push_back (c);
+            prev = c.bpm;
+        }
+        changes = std::move (out);
+    }
+
+    double bpmIn (double bpm, const std::vector<TempoChange>& changes, double beat)
+    {
+        for (const auto& c : changes)
+            if (c.beat <= beat) bpm = c.bpm; else break;
+        return bpm;
+    }
+}
+
+bool mergeTempoPass (double& bpm, std::vector<TempoChange>& changes, const TempoPass& p, double clipBeats)
+{
+    if (! (p.startBpm > 0.0) || ! std::isfinite (p.from) || ! std::isfinite (p.to) || p.to < p.from) return false;
+    if (p.to <= 0.0 || (clipBeats > 0.0 && p.from >= clipBeats)) return false;   // didn't touch the clip
+    const double from = juce::jmax (0.0, p.from), to = p.to;
+    const double oldBpm = bpm;
+    const auto oldChanges = changes;
+
+    const double heardAtFrom = bpmIn (p.startBpm, p.changes, from);
+    std::vector<TempoChange> inside;
+    for (const auto& c : p.changes)
+        if (c.beat > from && c.beat < to + 1.0e-9) inside.push_back (c);
+
+    if (changes.empty() && inside.empty())
+    {
+        bpm = heardAtFrom;   // one tempo for the whole song
+    }
+    else
+    {
+        std::vector<TempoChange> out;
+        for (const auto& c : changes)
+            if (c.beat < from - 1.0e-9) out.push_back (c);
+        if (from <= 1.0e-9) bpm = heardAtFrom;
+        else out.push_back ({ from, heardAtFrom });
+        out.insert (out.end(), inside.begin(), inside.end());
+        for (const auto& c : changes)
+            if (c.beat > to + 1.0e-9) out.push_back (c);
+        changes = std::move (out);
+    }
+    tidyTempo (bpm, changes);
+    return bpm != oldBpm || changes != oldChanges;
+}
+
+bool mergeTempoPoint (double& bpm, std::vector<TempoChange>& changes, double beat, double hostBpm)
+{
+    if (! (hostBpm >= 20.0 && hostBpm <= 400.0) || ! std::isfinite (beat)) return false;
+    if (changes.empty())
+    {
+        if (std::abs (bpm - hostBpm) < 1.0e-9) return false;
+        bpm = hostBpm;
+        return true;
+    }
+    if (beat < 0.0) return false;
+    // right on a change the DAW may report either side of it: leave it
+    for (const auto& c : changes)
+        if (std::abs (c.beat - beat) < 0.1) return false;
+    const double oldBpm = bpm;
+    const auto oldChanges = changes;
+    TempoChange* seg = nullptr;
+    for (auto& c : changes)
+        if (c.beat <= beat) seg = &c; else break;
+    if (seg == nullptr) bpm = hostBpm; else seg->bpm = hostBpm;
+    tidyTempo (bpm, changes);
+    return bpm != oldBpm || changes != oldChanges;
+}
+
+double DropModel::secondsAt (double beat) const noexcept { return tempoSecondsAt (bpm, tempoChanges, beat); }
+double DropModel::beatAtSeconds (double seconds) const noexcept { return tempoBeatAtSeconds (bpm, tempoChanges, seconds); }
+
+double DropModel::samplesPerBeatOver (double a, double b, double sr) const noexcept
+{
+    if (tempoChanges.empty()) return samplesPerBeat (sr);
+    if (b - a < 1.0e-9) return samplesPerBeatAt (a, sr);
+    return (beatToSample (b, sr) - beatToSample (a, sr)) / (b - a);
+}
+
+juce::String DropModel::tempoText() const
+{
+    auto txt = [] (double v) { return juce::String (v, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd ("."); };
+    if (tempoChanges.empty()) return txt (bpm);
+    return txt (bpm) + ">" + txt (tempoChanges.back().bpm);
 }
 
 juce::String formatBarPosition (double beats, const DropModel& m, bool withSixteenths)

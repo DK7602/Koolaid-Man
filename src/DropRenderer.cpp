@@ -130,11 +130,14 @@ namespace
     {
         const auto& clip = model.music->audio;
         const double sr = model.music->sampleRate;
-        const double spb = model.samplesPerBeat (sr);
+        // the OUT part works at its own (average) tempo, everything from the seam on at the tempo
+        // there: the same tempo when the song's tempo never changes
+        const double spb = model.samplesPerBeatOver (z.zoneStart, z.zoneEnd, sr);
+        const double spbIn = model.hasTempoChanges() ? model.samplesPerBeatAt (z.zoneEnd + 1.0e-6, sr) : spb;
         const int clipLen = clip.getNumSamples();
 
-        const auto zs = juce::jlimit<juce::int64> (0, clipLen, (juce::int64) std::llround (z.zoneStart * spb));
-        const auto ze = juce::jlimit<juce::int64> (zs, clipLen, (juce::int64) std::llround (z.zoneEnd * spb));
+        const auto zs = juce::jlimit<juce::int64> (0, clipLen, (juce::int64) std::llround (model.beatToSample (z.zoneStart, sr)));
+        const auto ze = juce::jlimit<juce::int64> (zs, clipLen, (juce::int64) std::llround (model.beatToSample (z.zoneEnd, sr)));
         seg.start = zs;
         seg.zoneEnd = ze;
 
@@ -144,14 +147,20 @@ namespace
         for (auto& m : z.moves)
             if (m.enabled && (playsAfterDrop (m.type) || (ringsPastSeam (m.type) && ! m.customRegion)))
             {
-                const double endBeats = m.customRegion ? juce::jmax (0.25, m.regionEnd) : afterDropTailBeats (m, model.beatsPerBar(), model.bpm);
-                tail = juce::jmax (tail, (int) std::llround (endBeats * spb));
+                const double endBeats = m.customRegion ? juce::jmax (0.25, m.regionEnd) : afterDropTailBeats (m, model.beatsPerBar(), model.bpmAt (z.zoneEnd));
+                tail = juce::jmax (tail, (int) std::llround (endBeats * spbIn));
             }
         juce::int64 total = clipLen;
         if (ze + tail > clipLen + 8)   // (a few samples of rounding mustn't add a whole extra bar)
         {
-            const double barSamples = model.beatsPerBar() * spb;
-            total = (juce::int64) std::llround (std::ceil ((ze + tail) / barSamples - 1.0e-6) * barSamples);
+            const double bpb = model.beatsPerBar();
+            if (model.hasTempoChanges())
+                total = (juce::int64) std::llround (model.beatToSample (std::ceil (model.sampleToBeat ((double) (ze + tail), sr) / bpb - 1.0e-6) * bpb, sr));
+            else
+            {
+                const double barSamples = bpb * spb;
+                total = (juce::int64) std::llround (std::ceil ((ze + tail) / barSamples - 1.0e-6) * barSamples);
+            }
         }
         seg.tail = tail;
         seg.total = total;
@@ -163,7 +172,9 @@ namespace
         // IN: the moves that work on the new section, after the seam (inside the clip)
         bool anyIn = false;
         for (auto& m : z.moves) anyIn |= m.enabled && usesInPart (m);
-        const int inLen = anyIn ? (int) juce::jlimit<juce::int64> (0, clipLen - ze, (juce::int64) std::llround (z.inBeats * spb)) : 0;
+        const auto inSamples = model.hasTempoChanges() ? (juce::int64) std::llround (model.beatToSample (z.zoneEnd + z.inBeats, sr)) - ze
+                                                       : (juce::int64) std::llround (z.inBeats * spb);
+        const int inLen = anyIn ? (int) juce::jlimit<juce::int64> (0, clipLen - ze, inSamples) : 0;
         seg.inLength = inLen >= 64 ? inLen : 0;
 
         const int postLen = tail > 0 ? (int) juce::jmin<juce::int64> (tail, total - ze) : 0;
@@ -187,6 +198,7 @@ namespace
         ctx.samplesPerBeat = spb;
         ctx.beatsPerBar = model.beatsPerBar();
         ctx.zoneStartInClip = zs;
+        ctx.zoneStartOnGrid = model.hasTempoChanges() ? (juce::int64) std::llround (z.zoneStart * spb) : zs;
         ctx.dropInClip = ze;
         ctx.clip = &clip;
         ctx.drums = analysis.get();
@@ -258,6 +270,7 @@ namespace
                 const juce::AudioBuffer<float> beforeMain (sm), beforeFx (sf);
                 MoveContext sc = c;
                 sc.zoneStartInClip = c.zoneStartInClip + s0;
+                sc.zoneStartOnGrid = c.zoneStartOnGrid + s0;
                 sc.lengthOverride = len / spb;
                 applyMove (mv, sc, sm, sf);
                 const int xf = juce::jmin (len / 4, (int) (0.005 * sr) + 1);
@@ -360,7 +373,9 @@ namespace
             MoveContext ic = ctx;
             ic.inSide = true;
             ic.zoneStartInClip = ze;
-            ic.lengthOverride = il / spb;
+            ic.samplesPerBeat = spbIn;
+            ic.zoneStartOnGrid = model.hasTempoChanges() ? (juce::int64) std::llround (z.zoneEnd * spbIn) : ze;
+            ic.lengthOverride = il / spbIn;
             measureLevels (inMain, sr, ic);
             for (auto& m : z.moves)
             {
@@ -398,7 +413,7 @@ namespace
                     inMain.setSample (ch, k, inBefore.getSample (ch, k) + (inMain.getSample (ch, k) - inBefore.getSample (ch, k)) * a);
                     inFx.setSample (ch, k, inFx.getSample (ch, k) * a);
                 }
-            loudnessGuard (inMain, inFx, inBefore, spb, ic.refRms);
+            loudnessGuard (inMain, inFx, inBefore, spbIn, ic.refRms);
             for (int ch = 0; ch < 2; ++ch)
             {
                 seg.music.copyFrom (ch, n, inMain, ch, 0, il);
@@ -421,6 +436,7 @@ namespace
                 if (postLen <= 0 || ! m.enabled) continue;
                 if (! playsAfterDrop (m.type) && ! (ringsPastSeam (m.type) && ! m.customRegion)) continue;
                 MoveContext pc = ctx;
+                pc.samplesPerBeat = spbIn;   // after the seam: the tempo there
                 pc.userSample = sampleFor (model, m);
                 if (! m.customRegion)
                 {
@@ -428,13 +444,13 @@ namespace
                     continue;
                 }
                 // timed hit: starts regionStart beats after the drop and rings for the region's length
-                const int off = (int) std::llround (juce::jmax (0.0, m.regionStart) * spb);
-                const int len = juce::jmin (postLen - off, (int) std::llround ((m.regionEnd - juce::jmax (0.0, m.regionStart)) * spb));
+                const int off = (int) std::llround (juce::jmax (0.0, m.regionStart) * spbIn);
+                const int len = juce::jmin (postLen - off, (int) std::llround ((m.regionEnd - juce::jmax (0.0, m.regionStart)) * spbIn));
                 if (off >= postLen || len < 256) continue;
                 juce::AudioBuffer<float> part (2, len);
                 part.clear();
                 MoveContext sc = pc;
-                sc.lengthOverride = len / spb;
+                sc.lengthOverride = len / spbIn;
                 renderAfterDrop (m, sc, part);
                 for (int ch = 0; ch < 2; ++ch)
                     post.addFrom (ch, off, part, ch, 0, len);
@@ -470,6 +486,7 @@ struct ZoneCache::Entry
     ClipPtr music;
     AnalysisPtr analysis;
     double bpm = 0.0;
+    std::vector<TempoChange> tempoChanges;
     int tsNum = 0, tsDen = 0, keyMode = 0;
     std::map<juce::String, ClipPtr> samples;
     double zoneStart = 0.0, zoneEnd = 0.0, inBeats = 0.0;
@@ -481,7 +498,7 @@ struct ZoneCache::Entry
 
 static bool sameContext (const ZoneCache::Entry& e, const DropModel& model, const AnalysisPtr& analysis)
 {
-    if (e.music != model.music || e.analysis != analysis || e.bpm != model.bpm || e.tsNum != model.tsNum || e.tsDen != model.tsDen
+    if (e.music != model.music || e.analysis != analysis || e.bpm != model.bpm || e.tempoChanges != model.tempoChanges || e.tsNum != model.tsNum || e.tsDen != model.tsDen
         || e.keyMode != model.keyMode || e.samples.size() != model.samples.size())
         return false;
     for (auto& [id, clip] : model.samples)
@@ -520,11 +537,12 @@ static ClipPtr songWithB (const DropModel& model, ZoneCache* cache)
     if (zoneEnd < 0.0) return nullptr;
 
     const auto& A = model.music->audio;
-    const double sr = model.music->sampleRate, spb = model.samplesPerBeat (sr);
-    const auto seam = juce::jlimit<juce::int64> (0, A.getNumSamples(), (juce::int64) std::llround (zoneEnd * spb));
-    const auto zs = juce::jlimit<juce::int64> (0, seam, (juce::int64) std::llround (zoneStart * spb));
+    const double sr = model.music->sampleRate;
+    const double seamBpm = model.bpmAt (zoneEnd), spb = sr * 60.0 / seamBpm;   // B matches the tempo at its seam
+    const auto seam = juce::jlimit<juce::int64> (0, A.getNumSamples(), (juce::int64) std::llround (model.beatToSample (zoneEnd, sr)));
+    const auto zs = juce::jlimit<juce::int64> (0, seam, (juce::int64) std::llround (model.beatToSample (zoneStart, sr)));
     // (a tempo match stretches by at most 2x either way; past that it isn't a tempo match)
-    const double ratio = b.bpm > 1.0 && model.bpm > 1.0 ? juce::jlimit (0.5, 2.0, b.bpm / model.bpm) : 1.0;
+    const double ratio = b.bpm > 1.0 && seamBpm > 1.0 ? juce::jlimit (0.5, 2.0, b.bpm / seamBpm) : 1.0;
 
     ZoneCache local;
     ZoneCache* c = cache != nullptr ? cache : &local;
@@ -645,6 +663,8 @@ ResultPtr renderDrop (const DropModel& model, AnalysisPtr analysis, int version,
     res->source = model.music;
     res->sampleRate = sr;
     res->samplesPerBeat = spb;
+    res->bpm = model.bpm;
+    res->tempoChanges = model.tempoChanges;
 
     // every transition in the song, each rendered on its own (cached while you edit another)
     const auto zones = zonesOf (model);
@@ -670,7 +690,7 @@ ResultPtr renderDrop (const DropModel& model, AnalysisPtr analysis, int version,
             if (cache != nullptr)
             {
                 auto e = std::make_unique<ZoneCache::Entry>();
-                e->music = model.music; e->analysis = analysis; e->bpm = model.bpm;
+                e->music = model.music; e->analysis = analysis; e->bpm = model.bpm; e->tempoChanges = model.tempoChanges;
                 e->tsNum = model.tsNum; e->tsDen = model.tsDen; e->keyMode = model.keyMode; e->samples = model.samples;
                 e->zoneStart = z.zoneStart; e->zoneEnd = z.zoneEnd; e->inBeats = z.inBeats; e->moves = z.moves; e->tension = z.tension;
                 e->segment = seg;
@@ -842,6 +862,7 @@ void RenderThread::run()
             key.drums = job->drums.get();
             key.s1 = job->sensSnare; key.s2 = job->sens808; key.s3 = job->sensHats;
             key.bpm = job->bpm; key.bpb = job->beatsPerBar(); key.req = job->analysisRequest;
+            key.tempoChanges = job->tempoChanges;
 
             bool needs;
             {
@@ -856,13 +877,14 @@ void RenderThread::run()
                 if (src != nullptr)
                 {
                     a = std::make_shared<DrumAnalysis> (analyseDrums (src->audio, src->sampleRate, job->samplesPerBeat (src->sampleRate),
-                                                                      job->beatsPerBar(), job->sensSnare, job->sens808, job->sensHats));
+                                                                      job->beatsPerBar(), job->sensSnare, job->sens808, job->sensHats,
+                                                                      &job->tempoChanges));
                     a->fromDrumStem = job->drums != nullptr;
                     if (job->music != nullptr)
                     {
                         a->key = detectKey (job->music->audio, job->music->sampleRate);   // key always from the music
                         a->sections = detectSections (job->music->audio, job->music->sampleRate, job->samplesPerBeat (job->music->sampleRate),
-                                                      job->beatsPerBar(), a.get());
+                                                      job->beatsPerBar(), a.get(), &job->tempoChanges);
                     }
                 }
                 analysis = a;

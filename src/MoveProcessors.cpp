@@ -397,7 +397,7 @@ namespace
         grid (the clip starts on a bar line), so a 16-step pattern of 1/16s lines up with each bar. */
     inline int patternStep (const MoveContext& c, int i, int step, int& posInStep)
     {
-        const juce::int64 abs = c.zoneStartInClip + i;
+        const juce::int64 abs = c.zoneStartOnGrid + i;
         posInStep = (int) (abs % step);
         return (int) ((abs / step) % patternSteps);
     }
@@ -1041,7 +1041,7 @@ namespace
         const int L = juce::jmin (n, toSamples (regionLen (moveLengthBeats (m, c.beatsPerBar, c.bpm()), c), c));
         if (L < 256) return;
         Buffer layer = sfx::riser (c.sampleRate, L, m.mode, keyOf (c), m.seed, 0.25 * c.samplesPerBeat,
-                                   (double) (c.zoneStartInClip + (n - L)));
+                                   (double) (c.zoneStartOnGrid + (n - L)));
         const int tail = juce::jmin (L / 8, (int) (0.003 * c.sampleRate) + 1);
         for (int ch = 0; ch < 2; ++ch)
         {
@@ -1092,7 +1092,7 @@ namespace
         for (int i = 0; i < n; ++i)
         {
             // phase on the song's beat grid, so the pump locks to the kick
-            const double beatPos = (c.zoneStartInClip + i) / c.samplesPerBeat;
+            const double beatPos = (c.zoneStartOnGrid + i) / c.samplesPerBeat;
             double ph = std::fmod (beatPos / stepBeats, 1.0);
             if (followKick)
             {

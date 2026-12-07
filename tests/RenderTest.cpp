@@ -2151,6 +2151,126 @@ int main (int argc, char** argv)
             if (! (back[i] == moves[i])) { std::cout << "FAIL move " << i << " round trip\n"; ++failures; }
     }
 
+    // ---- a DAW tempo track: the song's tempo changes part-way (148 -> 136 BPM)
+    {
+        auto near = [] (double a, double b, double tol) { return std::abs (a - b) <= tol; };
+        int fails = 0;
+        auto fail = [&] (const juce::String& what) { std::cout << "FAIL: tempo map: " << what << "\n"; ++fails; };
+
+        // the maths
+        const std::vector<TempoChange> ch { { 400.0, 136.0 } };
+        if (! near (tempoSecondsAt (148.0, ch, 400.0), 400.0 * 60.0 / 148.0, 1.0e-9)) fail ("seconds before the change");
+        if (! near (tempoSecondsAt (148.0, ch, 420.0), 400.0 * 60.0 / 148.0 + 20.0 * 60.0 / 136.0, 1.0e-9)) fail ("seconds after the change");
+        for (double b : { 0.0, 13.7, 399.9, 400.0, 400.1, 777.25 })
+            if (! near (tempoBeatAtSeconds (148.0, ch, tempoSecondsAt (148.0, ch, b)), b, 1.0e-9)) fail ("beat <-> seconds round trip at " + juce::String (b));
+
+        // where the change lies between two audio blocks (Cubase tells the tempo at each block's start)
+        for (double x : { 401.0, 401.37 })
+        {
+            const double blockSec = 512.0 / 48000.0;
+            double p = 399.0, found = -1.0;
+            for (int k = 0; k < 400 && found < 0.0; ++k)
+            {
+                const double bpm0 = p < x ? 148.0 : 136.0;
+                // integrate the block
+                double next;
+                const double atOld = p + blockSec * bpm0 / 60.0;
+                if (p < x && atOld > x) next = x + (blockSec - (x - p) * 60.0 / 148.0) * 136.0 / 60.0;
+                else next = atOld;
+                const double bpm1 = next < x ? 148.0 : 136.0;
+                if (bpm1 != bpm0) found = tempoChangePoint (p, next, bpm0, bpm1, blockSec);
+                p = next;
+            }
+            const double tol = x == 401.0 ? 1.0e-9 : 2.0e-3;
+            if (! near (found, x, tol)) fail ("change point " + juce::String (x) + " found at " + juce::String (found, 5));
+        }
+
+        // learning from playback
+        double bpm = 136.0;   // what an older build saved after playing past the change
+        std::vector<TempoChange> map;
+        TempoLearner l;
+        l.start (0.0, 148.0);
+        l.progress (200.0, 148.0);
+        l.change (400.0, 136.0);
+        l.progress (500.0, 136.0);
+        l.end (500.5);
+        if (! mergeTempoPass (bpm, map, l.current(), 600.0) || bpm != 148.0 || map != ch)
+            fail ("playing through the change: " + juce::String (bpm) + " + " + juce::String ((int) map.size()) + " change(s)");
+        if (mergeTempoPass (bpm, map, l.current(), 600.0)) fail ("hearing it again changed the map");
+        TempoPass p; p.from = 300.0; p.to = 350.0; p.startBpm = 148.0;
+        if (mergeTempoPass (bpm, map, p, 600.0)) fail ("a stretch before the change changed the map");
+        p.from = 420.0; p.to = 450.0; p.startBpm = 134.0;   // the second tempo was edited, played from bar 106
+        mergeTempoPass (bpm, map, p, 600.0);
+        if (! (map.size() == 2 && map[1].beat == 420.0 && map[1].bpm == 134.0)) fail ("a stretch after the change");
+        p.from = 380.0; p.to = 450.0; p.startBpm = 148.0; p.changes = { { 400.0, 134.0 } };
+        mergeTempoPass (bpm, map, p, 600.0);
+        if (! (bpm == 148.0 && map.size() == 1 && map[0].beat == 400.0 && map[0].bpm == 134.0)) fail ("playing through the edited change");
+        if (! mergeTempoPoint (bpm, map, 410.0, 140.0) || map[0].bpm != 140.0) fail ("stopped inside the second part");
+        if (mergeTempoPoint (bpm, map, 400.05, 148.0)) fail ("stopped right on the change");
+        double flat = 130.0; std::vector<TempoChange> none;
+        p.from = 100.0; p.to = 200.0; p.startBpm = 150.0; p.changes.clear();
+        if (! mergeTempoPass (flat, none, p, 600.0) || flat != 150.0 || ! none.empty()) fail ("a song with one tempo, changed in the DAW");
+
+        // a song recorded with that tempo track: 8 bars at 148 then 8 bars at 136
+        const auto a = makeBeat (sr, 148.0, 8), b = makeBeat (sr, 136.0, 8);
+        auto song = std::make_shared<ClipData>();
+        song->sampleRate = sr;
+        song->audio.setSize (2, a.getNumSamples() + b.getNumSamples());
+        for (int c = 0; c < 2; ++c)
+        {
+            song->audio.copyFrom (c, 0, a, c, 0, a.getNumSamples());
+            song->audio.copyFrom (c, a.getNumSamples(), b, c, 0, b.getNumSamples());
+        }
+        DropModel m;
+        m.music = song;
+        m.bpm = 148.0;
+        m.tempoChanges = { { 32.0, 136.0 } };
+        if (! near (m.clipLengthBeats(), 64.0, 0.01)) fail ("clip length " + juce::String (m.clipLengthBeats(), 3) + " beats");
+        if (! near (m.beatToSample (32.0, sr), (double) (int) (sr * 60.0 / 148.0 * 32.0), 2.0)) fail ("bar 9 isn't where the 136 part starts");
+
+        // the analysis keeps to the changing grid: the snares stay on beats 2 and 4 in both parts
+        auto an = std::make_shared<DrumAnalysis> (analyseDrums (song->audio, sr, m.samplesPerBeat (sr), 4.0, 0.55f, 0.55f, 0.55f, &m.tempoChanges));
+        an->key = detectKey (song->audio, sr);
+        int onBack = 0, late = 0;
+        for (auto pos : an->snare.onsets)
+        {
+            const double beat = m.sampleToBeat ((double) pos, sr);
+            if (beat > 32.0) ++late;
+            const double frac = beat - 2.0 * std::floor (beat / 2.0);
+            if (std::abs (frac - 1.0) < 0.12) ++onBack;
+        }
+        if (late < 8 || onBack < (int) an->snare.onsets.size() * 3 / 4)
+            fail ("snares off the grid after the change (" + juce::String (onBack) + "/" + juce::String ((int) an->snare.onsets.size()) + ")");
+        const auto secs = detectSections (song->audio, sr, m.samplesPerBeat (sr), 4.0, an.get(), &m.tempoChanges);
+        if (secs.empty() || ! near (secs.back().end, m.clipLengthBeats(), 1.0e-6)) fail ("section map doesn't reach the end");
+
+        // transitions after and across the change land on the bars they're set to
+        for (auto zone : { std::make_pair (40.0, 56.0), std::make_pair (24.0, 40.0) })
+        {
+            DropModel z = m;
+            z.zoneStart = zone.first;
+            z.zoneEnd = zone.second;
+            z.inBeats = 4.0;
+            z.moves = factoryPresets().front().moves;
+            auto r = renderDrop (z, an, 1);
+            const juce::String what = "zone " + juce::String (zone.first) + "-" + juce::String (zone.second);
+            if (! checkBuffer (full (*r), "tempo change " + what)) ++fails;
+            if (std::abs ((double) r->zoneStart - z.beatToSample (zone.first, sr)) > 1.0 || std::abs ((double) r->zoneEnd - z.beatToSample (zone.second, sr)) > 1.0)
+                fail (what + " rendered at the wrong place (" + juce::String (r->zoneStart) + " / " + juce::String (z.beatToSample (zone.first, sr), 0) + ")");
+            if (! near (r->beatOf ((double) r->zoneEnd), zone.second, 1.0e-3)) fail (what + ": the result's grid");
+            const auto out = full (*r);
+            double before = 0.0;
+            for (int c = 0; c < 2; ++c)
+                for (juce::int64 i = 0; i < r->zoneStart - 64; ++i)
+                    before = juce::jmax (before, (double) std::abs (out.getSample (c, (int) i) - song->audio.getSample (c, (int) i)));
+            if (before > 1.0e-6) fail (what + " touched the audio before it");
+            if (maxBeatJump (*r, song->audio) > 6.0) fail (what + " jumps in level");
+        }
+        std::cout << "tempo track (148 > 136): " << (fails == 0 ? "ok" : "FAILED") << " (snares on the grid "
+                  << onBack << "/" << an->snare.onsets.size() << ", " << secs.size() << " sections)\n";
+        failures += fails;
+    }
+
     // ---- formatting
     std::cout << "bar pos 32 beats -> " << formatBarPosition (32.0, model) << ", 16 beats long -> " << formatLength (16.0, 4.0) << "\n";
     if (formatBarPosition (32.0, model) != "9.1.1") { std::cout << "FAIL bar format\n"; ++failures; }

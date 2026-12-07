@@ -11,6 +11,10 @@ struct MoveContext
     double samplesPerBeat = 22153.8;
     double beatsPerBar = 4.0;
     juce::int64 zoneStartInClip = 0;                  // where the zone starts in the source clip
+    // where the zone starts on the song's beat grid, in samples at this zone's tempo: beat
+    // phases (patterns, pump, 1/16 hits) are counted from here. The same as zoneStartInClip
+    // unless the song's tempo changes somewhere before the zone.
+    juce::int64 zoneStartOnGrid = 0;
     juce::int64 dropInClip = -1;                      // where the drop lands in the source clip (-1 = unknown)
     const juce::AudioBuffer<float>* clip = nullptr;   // the untouched music clip
     const DrumAnalysis* drums = nullptr;              // onsets relative to clip start

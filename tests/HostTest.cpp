@@ -658,6 +658,84 @@ public:
             q.releaseResources();
         }
 
+        // ---- a DAW tempo track: 130 BPM, then 110 from the clip's bar 3. Koolaid Man hears it
+        //      as the DAW plays through it, puts the change in the right place, keeps it in the
+        //      project, and the in-sync preview follows it.
+        {
+            KoolaidProcessor q;
+            juce::MemoryBlock good;
+            p.getStateInformation (good);
+            q.setStateInformation (good.getData(), (int) good.getSize());
+            q.setPlayConfigDetails (2, 2, 48000.0, 512);
+            q.prepareToPlay (48000.0, 512);
+            waitForRender (q);
+            q.getModel().tempoSync = true;
+            q.setSyncPreview (true);
+            FakePlayHead tph;
+            q.setPlayHead (&tph);
+            juce::AudioBuffer<float> b (2, 512);
+            juce::MidiBuffer mb;
+            const double clipPpq = (q.getModel().clipStartBar - q.getModel().firstBar) * 4.0;
+            const double change = clipPpq + 8.0, blockSec = 512.0 / 48000.0;
+            auto play = [&] (double from, double to)
+            {
+                double ppq = from;
+                int k = 0;
+                while (ppq < to)
+                {
+                    const double bpm = ppq < change ? 130.0 : 110.0;
+                    tph.set (ppq, true, bpm);
+                    b.clear();
+                    q.processBlock (b, mb);
+                    const double atOld = ppq + blockSec * bpm / 60.0;
+                    ppq = (ppq < change && atOld > change) ? change + (blockSec - (change - ppq) * 60.0 / 130.0) * 110.0 / 60.0 : atOld;
+                    if (++k % 40 == 0) pump (5);   // the message thread keeps up as it would in a DAW
+                }
+                tph.set (ppq, false, ppq < change ? 130.0 : 110.0);
+                q.processBlock (b, mb);
+                pump (200);
+            };
+            play (clipPpq, clipPpq + 24.0);
+            const auto& m = q.getModel();
+            check (std::abs (m.bpm - 130.0) < 1.0e-9 && m.tempoChanges.size() == 1
+                       && std::abs (m.tempoChanges[0].beat - 8.0) < 1.0e-9 && m.tempoChanges[0].bpm == 110.0,
+                   "a tempo track (130 > 110 at the clip's bar 3) is learned while the DAW plays through it: " + m.tempoText()
+                       + (m.tempoChanges.empty() ? juce::String() : " at beat " + juce::String (m.tempoChanges[0].beat, 4)));
+            play (clipPpq + 4.0, clipPpq + 20.0);   // again, from bar 2: nothing changes
+            check (m.tempoChanges.size() == 1 && std::abs (m.tempoChanges[0].beat - 8.0) < 1.0e-9, "playing it again leaves the map as it is");
+            waitForRender (q);
+            auto r = q.getResult();
+            bool follows = r != nullptr && r->tempoChanges == m.tempoChanges;
+            if (! follows) std::cout << "    (render has " << (r == nullptr ? -1 : (int) r->tempoChanges.size()) << " tempo changes)\n";
+            if (follows)
+            {
+                // the preview at the clip's beat 10 (after the change) plays the render's beat 10
+                const double ppq = clipPpq + 10.0;
+                tph.set (ppq, true, 110.0);
+                for (int ch = 0; ch < 2; ++ch) juce::FloatVectorOperations::fill (b.getWritePointer (ch), 0.0f, 512);
+                q.processBlock (b, mb);
+                const auto at = (juce::int64) std::floor (r->sampleOf (10.0));
+                float worst = 0.0f, level = 0.0f;
+                for (int i = 0; i < 512; ++i)
+                {
+                    worst = juce::jmax (worst, std::abs (b.getSample (0, i) - r->mixAt (0, at + i)));
+                    level = juce::jmax (level, std::abs (r->mixAt (0, at + i)));
+                }
+                follows = worst < 1.0e-5f && level > 1.0e-4f;
+                if (! follows) std::cout << "    (preview off by " << worst << ", level " << level << ", at " << at << ")\n";
+                tph.set (ppq, false, 110.0);
+                q.processBlock (b, mb);
+            }
+            check (follows, "the in-sync preview follows the tempo change (plays bar 3 beat 3 where the DAW is)");
+            juce::MemoryBlock st;
+            q.getStateInformation (st);
+            KoolaidProcessor q2;
+            q2.setStateInformation (st.getData(), (int) st.getSize());
+            check (q2.getModel().tempoChanges == m.tempoChanges && q2.getModel().bpm == m.bpm, "the tempo map is saved with the project");
+            q.setPlayHead (nullptr);
+            q.releaseResources();
+        }
+
         // ---- offline bounce right after a tweak: prints the NEW build, not the previous one
         {
             KoolaidProcessor q;

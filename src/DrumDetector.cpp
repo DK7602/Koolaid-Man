@@ -306,8 +306,16 @@ namespace
 }
 
 DrumAnalysis analyseDrums (const Buffer& audio, double sr, double samplesPerBeat, double beatsPerBar,
-                           float sensSnare, float sens808, float sensHats)
+                           float sensSnare, float sens808, float sensHats, const std::vector<TempoChange>* tempoChanges)
 {
+    // the beat at a sample, following the tempo changes when there are any
+    const bool varying = tempoChanges != nullptr && ! tempoChanges->empty() && samplesPerBeat > 0.0 && sr > 0.0;
+    const double startBpm = samplesPerBeat > 0.0 ? 60.0 * sr / samplesPerBeat : 120.0;
+    const auto beatOf = [&] (double sample)
+    {
+        return varying ? tempoBeatAtSeconds (startBpm, *tempoChanges, sample / sr) : sample / samplesPerBeat;
+    };
+    const double clipBars = beatOf ((double) audio.getNumSamples()) / beatsPerBar;
     DrumAnalysis result;
     if (audio.getNumSamples() < (int) (sr * 0.25) || sr <= 0)
         return result;
@@ -334,7 +342,7 @@ DrumAnalysis analyseDrums (const Buffer& audio, double sr, double samplesPerBeat
     const auto ms = [&] (double t) { return juce::jmax (1, (int) std::round (t * sr / 1000.0 / hop)); };
     const auto beatPhase = [&] (int frame)
     {
-        const double beats = (double) frame * hop / samplesPerBeat;
+        const double beats = beatOf ((double) frame * hop);
         const double inBar = std::fmod (beats, beatsPerBar);
         return inBar;
     };
@@ -387,7 +395,7 @@ DrumAnalysis analyseDrums (const Buffer& audio, double sr, double samplesPerBeat
                 result.snare.onsets.push_back ((juce::int64) c.frame * hop);
             }
         }
-        const double bars = audio.getNumSamples() / (samplesPerBeat * beatsPerBar);
+        const double bars = clipBars;
         const double expected = juce::jmax (1.0, bars * 2.0);
         result.snare.found = count >= 2 && bestFrame >= 0;
         result.snare.confidence = result.snare.found ? (float) juce::jlimit (0.15, 1.0, count / expected) : 0.0f;
@@ -435,7 +443,7 @@ DrumAnalysis analyseDrums (const Buffer& audio, double sr, double samplesPerBeat
         result.bass.found = count >= 1 && bestFrame >= 0;
         if (result.bass.found)
         {
-            const double bars = audio.getNumSamples() / (samplesPerBeat * beatsPerBar);
+            const double bars = clipBars;
             result.bass.confidence = (float) juce::jlimit (0.15, 1.0, 0.4 * bestSustain + 0.6 * juce::jmin (1.0, count / juce::jmax (1.0, bars * 1.5)));
             // one-shot length: until the next low onset (max 1 beat), at least 150 ms
             juce::int64 start = (juce::int64) bestFrame * hop - hop;
@@ -462,7 +470,7 @@ DrumAnalysis analyseDrums (const Buffer& audio, double sr, double samplesPerBeat
                 shortHits.push_back ({ peak, o.frame });
         }
         const int count = (int) result.hats.onsets.size();
-        const double bars = audio.getNumSamples() / (samplesPerBeat * beatsPerBar);
+        const double bars = clipBars;
         result.hats.found = count >= 4 && ! shortHits.empty();
         if (result.hats.found)
         {

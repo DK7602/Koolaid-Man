@@ -77,7 +77,7 @@ double TransitionView::totalBeats() const
 {
     double t = proc.getModel().clipLengthBeats();
     if (auto r = proc.getResult(); r != nullptr && r->source == proc.getModel().music && r->samplesPerBeat > 0)
-        t = juce::jmax (t, r->length / r->samplesPerBeat);
+        t = juce::jmax (t, r->beatOf ((double) r->length));
     return juce::jmax (1.0, t);
 }
 
@@ -125,11 +125,12 @@ void TransitionView::rebuildPeaks()
     peaksWidth = w;
     peakLo.assign ((size_t) w, 0.0f);
     peakHi.assign ((size_t) w, 0.0f);
-    const double samplesPerCol = (totalBeats() * r->samplesPerBeat) / juce::jmax (1, w);
-    const int stride = juce::jmax (1, (int) (samplesPerCol / 256.0));   // enough points per column for the shape
+    const double beatsPerCol = totalBeats() / juce::jmax (1, w);
+    const int stride = juce::jmax (1, (int) (beatsPerCol * r->samplesPerBeat / 256.0));   // enough points per column for the shape
     for (int col = 0; col < w; ++col)
     {
-        const auto a = (juce::int64) (col * samplesPerCol), b = juce::jmin (r->length, (juce::int64) ((col + 1) * samplesPerCol));
+        // (columns are beats: they follow the song's tempo changes)
+        const auto a = (juce::int64) r->sampleOf (col * beatsPerCol), b = juce::jmin (r->length, (juce::int64) r->sampleOf ((col + 1) * beatsPerCol));
         float lo = 0.0f, hi = 0.0f;
         for (auto i = a; i < b; i += stride)
         {
@@ -334,7 +335,7 @@ void TransitionView::paint (juce::Graphics& g)
         const auto r = proc.getResult();
         if (r != nullptr && r->samplesPerBeat > 0 && (proc.isPlaying() || proc.isSyncPlayheadActive()))
         {
-            const float x = beatToX (proc.getPlayheadSample() / r->samplesPerBeat);
+            const float x = beatToX (r->beatOf ((double) proc.getPlayheadSample()));
             g.setColour (proc.isSyncPlayheadActive() ? col::yellow : juce::Colours::white);
             g.fillRect (x - 0.75f, stripTop, 1.5f, songBottom - stripTop);
         }
@@ -876,9 +877,9 @@ void TransitionView::addSongBMenu (juce::PopupMenu& menu)
         tempo.addItem (61, "Half: " + juce::String (det * 0.5, 2) + " BPM", true, std::abs (b.bpm - det * 0.5) < 0.005);
         tempo.addItem (62, "Double: " + juce::String (det * 2.0, 2) + " BPM", true, std::abs (b.bpm - det * 2.0) < 0.005);
     }
-    tempo.addItem (63, "Same as the song (no stretch)", true, b.bpm <= 1.0 || std::abs (b.bpm - m.bpm) < 0.005);
+    tempo.addItem (63, "Same as the song (no stretch)", true, b.bpm <= 1.0 || std::abs (b.bpm - m.bpmAt (m.zoneEnd)) < 0.005);
     tempo.addItem (64, "Type its tempo...");
-    menu.addSubMenu ("Its tempo (" + juce::String (b.bpm > 1.0 ? b.bpm : m.bpm, 2) + " BPM, stretched to " + juce::String (m.bpm, 2) + ")", tempo);
+    menu.addSubMenu ("Its tempo (" + juce::String (b.bpm > 1.0 ? b.bpm : m.bpmAt (m.zoneEnd), 2) + " BPM, stretched to " + juce::String (m.bpmAt (m.zoneEnd), 2) + ")", tempo);
     juce::PopupMenu key;
     const int match = proc.songBKeyMatch();
     key.addItem (70, "Match the song's key (" + juce::String (match > 0 ? "+" : "") + juce::String (match) + " st)", true, b.semitones == match && match != 0);
@@ -929,7 +930,7 @@ void TransitionView::handleSongBItem (int r)
     if (r == 64)
     {
         auto* w = new juce::AlertWindow ("Song B's tempo", "Its own tempo in BPM (it's stretched to the song's tempo, same pitch):", juce::MessageBoxIconType::QuestionIcon);
-        w->addTextEditor ("bpm", juce::String (b.bpm > 1.0 ? b.bpm : m.bpm, 2));
+        w->addTextEditor ("bpm", juce::String (b.bpm > 1.0 ? b.bpm : m.bpmAt (m.zoneEnd), 2));
         w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
         w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
         w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w] (int res)

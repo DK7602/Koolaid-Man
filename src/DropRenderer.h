@@ -67,7 +67,18 @@ struct RenderResult
     }
     AnalysisPtr analysis;
     double sampleRate = 48000.0;
-    double samplesPerBeat = 22153.8;
+    double samplesPerBeat = 22153.8;    // at the clip's start (use beatOf / sampleOf for positions)
+    double bpm = 120.0;                 // the song's tempo at its start, and where it changes
+    std::vector<TempoChange> tempoChanges;
+    /** Sample position <-> beats from the clip's start, following the song's tempo changes. */
+    double beatOf (double sample) const noexcept
+    {
+        return tempoChanges.empty() ? sample / samplesPerBeat : tempoBeatAtSeconds (bpm, tempoChanges, sample / sampleRate);
+    }
+    double sampleOf (double beat) const noexcept
+    {
+        return tempoChanges.empty() ? beat * samplesPerBeat : tempoSecondsAt (bpm, tempoChanges, beat) * sampleRate;
+    }
     juce::int64 zoneStart = 0, zoneEnd = 0;
     float limiterReductionDb = 0.0f;    // how hard the true-peak limiter worked (<= 0)
     float ceilingDb = -1.0f;
@@ -150,9 +161,11 @@ private:
     {
         const void* clip = nullptr; const void* drums = nullptr;
         float s1 = -1, s2 = -1, s3 = -1; double bpm = 0; double bpb = 0; int req = -1;
+        std::vector<TempoChange> tempoChanges;
         bool operator== (const AnalysisKey& o) const
         {
-            return clip == o.clip && drums == o.drums && s1 == o.s1 && s2 == o.s2 && s3 == o.s3 && bpm == o.bpm && bpb == o.bpb && req == o.req;
+            return clip == o.clip && drums == o.drums && s1 == o.s1 && s2 == o.s2 && s3 == o.s3 && bpm == o.bpm && bpb == o.bpb && req == o.req
+                && tempoChanges == o.tempoChanges;
         }
     } cachedKey;
     AnalysisPtr cachedAnalysis;

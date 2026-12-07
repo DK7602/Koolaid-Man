@@ -308,6 +308,22 @@ private:
     bool blockHasPpq = false, blockPlaying = false;
     double captureNextPpq = 0.0;
 
+    // ---- the DAW's tempo track, learned as it plays: the audio thread reports what it hears
+    // (where playing starts and stops, where the tempo changes), the timer builds the map
+    struct TempoEvent { int type = 0; double ppq = 0.0, bpm = 0.0; };   // type: TempoEventType
+    enum TempoEventType { tempoStart, tempoProgress, tempoChange, tempoEnd, tempoStopped };
+    static constexpr int tempoFifoSize = 4096;
+    std::array<TempoEvent, tempoFifoSize> tempoEvents;
+    juce::AbstractFifo tempoFifo { tempoFifoSize };
+    std::atomic<bool> tempoLost { false };
+    void pushTempo (int type, double ppq, double bpm) noexcept;
+    void hearTempo (bool playing, double ppq, double bpm, int numSamples, double sr) noexcept;   // audio thread
+    bool tlPlaying = false;                      // audio thread
+    double tlPpq = 0.0, tlBpm = 0.0, tlSeconds = 0.0, tlSinceReport = 0.0, tlStopPpq = -1.0e9, tlStopBpm = 0.0;
+    km::TempoLearner tempoLearner;               // message thread
+    void learnTempo();                           // timer
+    bool applyHeardTempo (const km::TempoPass& hostPass);
+
     std::vector<EditState> undoStack, redoStack;
     EditState committed;
     juce::uint32 lastEditTime = 0;

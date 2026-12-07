@@ -34,16 +34,28 @@ namespace
     };
 }
 
-std::vector<Section> detectSections (const juce::AudioBuffer<float>& audio, double sr, double spb, double bpb, const DrumAnalysis* drums)
+std::vector<Section> detectSections (const juce::AudioBuffer<float>& audio, double sr, double spb, double bpb, const DrumAnalysis* drums,
+                                     const std::vector<TempoChange>* tempoChanges)
 {
     std::vector<Section> out;
     const int n = audio.getNumSamples();
     if (n <= 0 || sr <= 0.0 || spb <= 0.0 || bpb <= 0.0)
         return out;
-    const double barLen = spb * bpb;
-    const double clipBeats = n / spb;
-    int numBars = (int) std::floor (n / barLen + 1.0e-6);
-    if (n - numBars * barLen > 0.5 * barLen) ++numBars;   // a last part bar counts if it's at least half a bar
+    // bars follow the tempo changes (a DAW tempo track) when there are any
+    const bool varying = tempoChanges != nullptr && ! tempoChanges->empty();
+    const double startBpm = 60.0 * sr / spb;
+    const auto beatOf = [&] (double sample)
+    {
+        return varying ? tempoBeatAtSeconds (startBpm, *tempoChanges, sample / sr) : sample / spb;
+    };
+    const auto barStart = [&] (int bar)   // in samples
+    {
+        return varying ? tempoSecondsAt (startBpm, *tempoChanges, bar * bpb) * sr : bar * bpb * spb;
+    };
+    const auto barOf = [&] (double sample) { return (int) std::floor (beatOf (sample) / bpb + 1.0e-9); };
+    const double clipBeats = beatOf ((double) n);
+    int numBars = (int) std::floor (clipBeats / bpb + 1.0e-6);
+    if (clipBeats - numBars * bpb > 0.5 * bpb) ++numBars;   // a last part bar counts if it's at least half a bar
 
     auto whole = [&]
     {
@@ -92,9 +104,9 @@ std::vector<Section> detectSections (const juce::AudioBuffer<float>& audio, doub
     {
         if (juce::Thread::currentThreadShouldExit())
             return whole();
-        const int bar = juce::jmin (numBars - 1, (int) ((start + size / 2) / barLen));
+        const int bar = juce::jmin (numBars - 1, barOf (start + size / 2));
         // only frames that sit inside one bar (so a hit on the next downbeat doesn't leak back)
-        if (start < bar * barLen - 1.0 || (start + size > (bar + 1) * barLen + 1.0 && bar < numBars - 1))
+        if (start < barStart (bar) - 1.0 || (start + size > barStart (bar + 1) + 1.0 && bar < numBars - 1))
             continue;
         std::fill (frame.begin(), frame.end(), 0.0f);
         for (int i = 0; i < size; ++i)
@@ -131,7 +143,7 @@ std::vector<Section> detectSections (const juce::AudioBuffer<float>& audio, doub
         for (auto* hits : { &drums->snare, &drums->bass, &drums->hats })
             for (auto pos : hits->onsets)
             {
-                const int bar = (int) (pos / barLen);
+                const int bar = barOf ((double) pos);
                 if (bar >= 0 && bar < numBars) bars[(size_t) bar].hits += 1.0;
             }
 

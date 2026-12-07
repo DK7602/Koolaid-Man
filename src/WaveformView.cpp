@@ -50,7 +50,7 @@ double WaveformView::clipBeats() const
 {
     double beats = proc.getModel().clipLengthBeats();
     if (auto r = proc.getResult(); r != nullptr && r->source == proc.getModel().music && r->samplesPerBeat > 0)
-        beats = juce::jmax (beats, r->length / r->samplesPerBeat);   // after-drop tail
+        beats = juce::jmax (beats, r->beatOf ((double) r->length));   // after-drop tail
     return beats;
 }
 
@@ -123,7 +123,7 @@ void WaveformView::zoomToZone()
     double after = 0.5 * bpb;
     for (auto& mv : m.moves)
         if (km::playsAfterDrop (mv.type))
-            after = juce::jmax (after, km::moveRegion (mv, m.zoneEnd - m.zoneStart, bpb, m.bpm).second + 0.25 * bpb);
+            after = juce::jmax (after, km::moveRegion (mv, m.zoneEnd - m.zoneStart, bpb, m.zoneBpm()).second + 0.25 * bpb);
     const double a = juce::jmax (0.0, m.zoneStart - 0.5 * bpb);
     const double b = juce::jmin (total, m.zoneEnd + after);
     if (b - a < 1.0) return;
@@ -159,7 +159,7 @@ void WaveformView::tick()
     if (active && proc.hasMusic())
     {
         const auto& m = proc.getModel();
-        const double beat = (double) proc.getPlayheadSample() / m.samplesPerBeat (m.music->sampleRate);
+        const double beat = m.sampleToBeat ((double) proc.getPlayheadSample(), m.music->sampleRate);
         x = beatToX (beat);
     }
     const bool msgChanged = message.isNotEmpty() && juce::Time::getMillisecondCounter() > messageUntil;
@@ -215,17 +215,17 @@ void WaveformView::drawWave (juce::Graphics& g, const Peaks& pk, juce::Colour ou
 {
     if (pk.mx.empty()) return;
     const auto& m = proc.getModel();
-    const double spb = m.samplesPerBeat (pk.sampleRate);
     const auto c = contentArea();
     const float zx0 = beatToX (m.zoneStart), zx1 = beatToX (m.zoneEnd);
     const int xStart = (int) c.getX(), xEnd = (int) c.getRight();
-    const double samplesPerPx = viewLen * spb / c.getWidth();
+    const double beatsPerPx = viewLen / c.getWidth();
 
     juce::RectangleList<float> outRects, inRects;
     for (int x = xStart; x < xEnd; ++x)
     {
-        const double s0 = (viewStart * spb) + (x - c.getX()) * samplesPerPx;
-        const double s1 = s0 + samplesPerPx;
+        const double beat0 = viewStart + (x - c.getX()) * beatsPerPx;   // follows the song's tempo changes
+        const double s0 = m.beatToSample (beat0, pk.sampleRate);
+        const double s1 = m.beatToSample (beat0 + beatsPerPx, pk.sampleRate);
         if (s1 <= 0 || s0 >= (double) pk.numSamples) continue;
         int b0 = (int) (s0 / pk.bucket), b1 = (int) (s1 / pk.bucket);
         b0 = juce::jlimit (0, (int) pk.mx.size() - 1, b0);
@@ -332,12 +332,12 @@ void WaveformView::paint (juce::Graphics& g)
     // detected drum hits (drum tab, or music tab when analysing the mix)
     if (auto a = proc.getAnalysis(); a != nullptr && total > 0 && (tab == 1 || (tab == 0 && ! a->fromDrumStem)))
     {
-        const double spbClip = m.samplesPerBeat (m.music != nullptr ? m.music->sampleRate : 48000.0);
+        const double srClip = m.music != nullptr ? m.music->sampleRate : 48000.0;
         auto marks = [&] (const km::DrumHits& h, juce::Colour col, float y)
         {
             g.setColour (col);
             for (auto smp : h.onsets)
-                g.fillRect (beatToX ((double) smp / spbClip) - 1.0f, y, 2.0f, 5.0f);
+                g.fillRect (beatToX (m.sampleToBeat ((double) smp, srClip)) - 1.0f, y, 2.0f, 5.0f);
         };
         if (tab == 1)
         {
@@ -515,7 +515,7 @@ void WaveformView::mouseDown (const juce::MouseEvent& e)
         if (laneDrag.index >= 0)
         {
             const auto& mv = m.moves[(size_t) laneDrag.index];
-            const auto reg = km::moveRegion (mv, m.zoneEnd - m.zoneStart, m.beatsPerBar(), m.bpm);
+            const auto reg = km::moveRegion (mv, m.zoneEnd - m.zoneStart, m.beatsPerBar(), m.zoneBpm());
             laneDragStartBeat = xToBeat (e.position.x);
             laneDragStart = reg.first;
             laneDragEnd = reg.second;
@@ -529,8 +529,7 @@ void WaveformView::mouseDown (const juce::MouseEvent& e)
     dragZoneEnd = m.zoneEnd;
     if (dragMode == Hit::outside)
     {
-        const double spb = m.samplesPerBeat (m.music->sampleRate);
-        proc.seekTo ((juce::int64) (juce::jmax (0.0, dragStartBeat) * spb));
+        proc.seekTo ((juce::int64) m.beatToSample (juce::jmax (0.0, dragStartBeat), m.music->sampleRate));
         lastPlayheadX = -2.0f;
     }
 }
@@ -600,8 +599,7 @@ void WaveformView::mouseDrag (const juce::MouseEvent& e)
         }
         case Hit::outside:
         {
-            const double spb = m.samplesPerBeat (m.music->sampleRate);
-            proc.seekTo ((juce::int64) (juce::jlimit (0.0, total, beat) * spb));
+            proc.seekTo ((juce::int64) m.beatToSample (juce::jlimit (0.0, total, beat), m.music->sampleRate));
             return;
         }
         case Hit::none: return;
@@ -740,7 +738,7 @@ juce::Rectangle<float> WaveformView::laneBar (int index) const
 {
     const auto& m = proc.getModel();
     const auto& mv = m.moves[(size_t) index];
-    const auto reg = km::moveRegion (mv, m.zoneEnd - m.zoneStart, m.beatsPerBar(), m.bpm);
+    const auto reg = km::moveRegion (mv, m.zoneEnd - m.zoneStart, m.beatsPerBar(), m.zoneBpm());
     const float lh = laneHeight();
     const float y = laneArea().getY() + (float) (index - laneScroll) * lh;
     const float x0 = beatToX (m.zoneEnd + reg.first), x1 = beatToX (m.zoneEnd + reg.second);
@@ -820,7 +818,7 @@ void WaveformView::drawLanes (juce::Graphics& g)
         if (km::moveHasPattern (mv.type) && mv.patternOn)
         {
             const double stepBeats = km::divisionToBeats (mv.division, m.beatsPerBar());
-            const auto reg = km::moveRegion (mv, m.zoneEnd - m.zoneStart, m.beatsPerBar(), m.bpm);
+            const auto reg = km::moveRegion (mv, m.zoneEnd - m.zoneStart, m.beatsPerBar(), m.zoneBpm());
             const double b0 = m.zoneEnd + reg.first, b1 = m.zoneEnd + reg.second;
             if (stepBeats > 0.0 && beatToX (b0 + stepBeats) - beatToX (b0) >= 2.0f)
             {

@@ -261,14 +261,14 @@ void KoolaidProcessor::processMain (juce::AudioBuffer<float>& buffer)
     const double sr = getSampleRate() > 0 ? getSampleRate() : engineRate;
 
     // ---- host transport
-    bool hostIsPlaying = false, hasPpq = false;
+    bool hostIsPlaying = false, hasPpq = false, hasBpm = false;
     double ppq = 0.0, bpm = hostBpm.load(), lastBarPpq = -1.0;
     int num = hostNum.load(), den = hostDen.load();
     if (auto* ph = getPlayHead())
     {
         if (auto pos = ph->getPosition())
         {
-            if (auto b = pos->getBpm()) { bpm = *b; hostBpm.store (bpm); hostHasTempo.store (true); }
+            if (auto b = pos->getBpm()) { bpm = *b; hasBpm = bpm > 0.0; hostBpm.store (bpm); hostHasTempo.store (true); }
             if (auto ts = pos->getTimeSignature()) { num = ts->numerator; den = ts->denominator; hostNum.store (num); hostDen.store (den); }
             hostIsPlaying = pos->getIsPlaying();
             if (auto p = pos->getPpqPosition()) { ppq = *p; hasPpq = true; }
@@ -280,6 +280,10 @@ void KoolaidProcessor::processMain (juce::AudioBuffer<float>& buffer)
     blockPpq = ppq;
     blockHasPpq = hasPpq && hostIsPlaying;
     blockPlaying = hostIsPlaying;
+    if (hasPpq && hasBpm)
+        hearTempo (hostIsPlaying, ppq, bpm, numSamples, sr);
+    else if (tlPlaying)
+        hearTempo (false, tlPpq, tlBpm, 0, sr);   // lost the transport: end what we were hearing
 
     // ---- capture (records the incoming audio, starting on the next bar line)
     if (captureArmed.load() && ! captureDone.load())
@@ -478,8 +482,7 @@ void KoolaidProcessor::processMain (juce::AudioBuffer<float>& buffer)
     {
         const double bpb = beatsPerBarAtomic.load();
         const double clipStartPpq = (clipStartBar.load() - firstBarNumber.load()) * bpb;   // the host's position 0 is the project's first bar
-        const double spb = r->samplesPerBeat;
-        const double startPos = (ppq - clipStartPpq) * spb;
+        const double startPos = r->sampleOf (ppq - clipStartPpq);   // follows the song's tempo changes
         const bool replace = replaceInput.load();
         auto first = (juce::int64) std::floor (startPos);
         // 5 ms crossfades where the clip starts and ends, so switching between the track and
@@ -565,21 +568,139 @@ void KoolaidProcessor::timerCallback()
         modelChanged (false);
     }
 
-    if (model.tempoSync && hostHasTempo.load())
-    {
-        const double hb = hostBpm.load();
-        const int hn = hostNum.load(), hd = hostDen.load();
-        if (hb > 10.0 && (std::abs (hb - model.bpm) > 1.0e-3 || hn != model.tsNum || hd != model.tsDen))
-        {
-            model.bpm = hb;
-            model.tsNum = hn;
-            model.tsDen = hd;
-            modelChanged (false);
-        }
-    }
+    learnTempo();
 
     if (captureDone.load())
         finishCapture();
+}
+
+//==============================================================================
+// The DAW's tempo track. Plug-ins only get told the tempo at the start of each audio block, so
+// Koolaid Man listens: where playing runs on without a jump and the tempo differs from one block
+// to the next, the change lies between them, and how far the transport moved says exactly where.
+void KoolaidProcessor::pushTempo (int type, double ppq, double bpm) noexcept
+{
+    const auto scope = tempoFifo.write (1);
+    if (scope.blockSize1 + scope.blockSize2 < 1) { tempoLost.store (true); return; }
+    tempoEvents[(size_t) (scope.blockSize1 > 0 ? scope.startIndex1 : scope.startIndex2)] = { type, ppq, bpm };
+}
+
+void KoolaidProcessor::hearTempo (bool isPlaying, double ppq, double bpm, int numSamples, double sr) noexcept
+{
+    if (isPlaying)
+    {
+        if (! tlPlaying)
+        {
+            pushTempo (tempoStart, ppq, bpm);
+            tlPlaying = true;
+            tlSinceReport = 0.0;
+        }
+        else
+        {
+            // where the transport should be now, at the old tempo / at the new one
+            const double t = tlSeconds;
+            const double atOld = tlPpq + t * tlBpm / 60.0, atNew = tlPpq + t * bpm / 60.0;
+            const double lo = juce::jmin (atOld, atNew), hi = juce::jmax (atOld, atNew);
+            const double tol = 0.02 + 0.05 * (hi - tlPpq);
+            if (ppq < lo - tol || ppq > hi + tol)
+            {
+                pushTempo (tempoEnd, atOld, tlBpm);   // a jump (loop, locate): a new stretch
+                pushTempo (tempoStart, ppq, bpm);
+                tlSinceReport = 0.0;
+            }
+            else if (bpm != tlBpm)
+            {
+                pushTempo (tempoChange, km::tempoChangePoint (tlPpq, ppq, tlBpm, bpm, t), bpm);
+                tlSinceReport = 0.0;
+            }
+            else if ((tlSinceReport += t) > 0.1)
+            {
+                pushTempo (tempoProgress, ppq, bpm);
+                tlSinceReport = 0.0;
+            }
+        }
+        tlPpq = ppq;
+        tlBpm = bpm;
+        tlSeconds = sr > 0.0 ? numSamples / sr : 0.0;
+        return;
+    }
+    if (tlPlaying)
+    {
+        pushTempo (tempoEnd, tlPpq + tlSeconds * tlBpm / 60.0, tlBpm);
+        tlPlaying = false;
+    }
+    if (ppq != tlStopPpq || bpm != tlStopBpm)
+    {
+        pushTempo (tempoStopped, ppq, bpm);
+        tlStopPpq = ppq;
+        tlStopBpm = bpm;
+    }
+}
+
+bool KoolaidProcessor::applyHeardTempo (const km::TempoPass& hostPass)
+{
+    // the host counts from the project's first bar; the clip starts at clipStartBar
+    km::TempoPass p = hostPass;
+    const double startPpq = (model.clipStartBar - model.firstBar) * model.beatsPerBar();
+    p.from -= startPpq;
+    p.to -= startPpq;
+    for (auto& c : p.changes) c.beat -= startPpq;
+    return km::mergeTempoPass (model.bpm, model.tempoChanges, p, model.clipLengthBeats());
+}
+
+void KoolaidProcessor::learnTempo()
+{
+    // read everything the audio thread heard (even with SYNC off, so the queue never fills)
+    bool changed = false;
+    std::optional<std::pair<double, double>> stoppedAt;
+    if (tempoLost.exchange (false))
+        tempoLearner.reset();
+    const auto scope = tempoFifo.read (tempoFifo.getNumReady());
+    auto handle = [&] (int start, int size)
+    {
+        for (int i = start; i < start + size; ++i)
+        {
+            const auto& e = tempoEvents[(size_t) i];
+            switch (e.type)
+            {
+                case tempoStart:    tempoLearner.start (e.ppq, e.bpm); stoppedAt.reset(); break;
+                case tempoProgress: tempoLearner.progress (e.ppq, e.bpm); break;
+                case tempoChange:   tempoLearner.change (e.ppq, e.bpm); break;
+                case tempoEnd:      tempoLearner.end (e.ppq); break;
+                case tempoStopped:  stoppedAt = std::make_pair (e.ppq, e.bpm); break;
+                default: break;
+            }
+        }
+    };
+    handle (scope.startIndex1, scope.blockSize1);
+    handle (scope.startIndex2, scope.blockSize2);
+
+    if (! model.tempoSync || ! hostHasTempo.load())
+    {
+        tempoLearner.takeChanged();
+        return;
+    }
+    const int hn = hostNum.load(), hd = hostDen.load();
+    if (hn > 0 && hd > 0 && (hn != model.tsNum || hd != model.tsDen))
+    {
+        model.tsNum = hn;
+        model.tsDen = hd;
+        changed = true;
+    }
+    if (tempoLearner.takeChanged() && tempoLearner.hasPass())
+        changed = applyHeardTempo (tempoLearner.current()) || changed;
+    if (stoppedAt.has_value() && ! hostPlaying.load())
+    {
+        const double startPpq = (model.clipStartBar - model.firstBar) * model.beatsPerBar();
+        changed = km::mergeTempoPoint (model.bpm, model.tempoChanges, stoppedAt->first - startPpq, stoppedAt->second) || changed;
+    }
+    if (changed)
+    {
+        if (model.hasTempoChanges())
+            km::diag::write ("#" + juce::String (instanceId) + " tempo map from the DAW: " + model.tempoText()
+                             + " (" + juce::String ((int) model.tempoChanges.size()) + " change(s))");
+        modelChanged (false);
+    }
 }
 
 void KoolaidProcessor::requestRender()
@@ -623,8 +744,8 @@ void KoolaidProcessor::updatePlayRange()
     juce::int64 len = model.music != nullptr ? model.music->audio.getNumSamples() : 0;
     if (currentResult != nullptr && currentResult->source == model.music)
         len = juce::jmax<juce::int64> (len, currentResult->length);   // includes an after-drop tail
-    const auto zs = (juce::int64) (model.zoneStart * spb), ze = (juce::int64) (model.zoneEnd * spb);
-    const auto bar = (juce::int64) (model.beatsPerBar() * spb);
+    const auto zs = (juce::int64) model.beatToSample (model.zoneStart, sr), ze = (juce::int64) model.beatToSample (model.zoneEnd, sr);
+    const auto bar = (juce::int64) (model.beatsPerBar() * model.samplesPerBeatAt (model.zoneStart, sr));
 
     juce::int64 a = 0, b = len;
     switch (settings.playbackMode)
@@ -662,8 +783,8 @@ void KoolaidProcessor::jumpToStart() { playhead.store (rangeStart.load()); }
 
 void KoolaidProcessor::jumpToDrop()
 {
-    const double spb = clipSamplesPerBeat.load();
-    const auto target = (juce::int64) ((model.zoneEnd - model.beatsPerBar()) * spb);
+    const double sr = model.music != nullptr ? model.music->sampleRate : engineRate;
+    const auto target = (juce::int64) model.beatToSample (model.zoneEnd - model.beatsPerBar(), sr);
     playhead.store (juce::jlimit (rangeStart.load(), juce::jmax (rangeStart.load(), rangeEnd.load() - 1), target));
 }
 
@@ -710,14 +831,28 @@ void KoolaidProcessor::finishCapture()
     km::diag::Scope logged ("#" + juce::String (instanceId) + " finishing a capture");
     captureArmed.store (false);
     std::shared_ptr<SourceAudio> s;
+    // the tempo while recording, with any tempo-track changes heard along the way
+    const double bpb = hostNum.load() * 4.0 / juce::jmax (1, hostDen.load());
+    double capBpm = captureBpm.load();
+    std::vector<km::TempoChange> capChanges;
+    if (model.tempoSync && tempoLearner.hasPass())
+    {
+        auto p = tempoLearner.current();
+        const double startPpq = (captureStartBar.load() - firstBarNumber.load()) * bpb;
+        p.from -= startPpq;
+        p.to -= startPpq;
+        for (auto& c : p.changes) c.beat -= startPpq;
+        if (p.from <= 0.01)   // the stretch the capture was recorded in
+            km::mergeTempoPass (capBpm, capChanges, p, 0.0);
+    }
     {
         const juce::SpinLock::ScopedLockType sl (captureLock);
         int n = captureWritten.load();
-        const double bpm = captureBpm.load();
-        const double bpb = hostNum.load() * 4.0 / juce::jmax (1, hostDen.load());
-        const double barSamples = engineRate * 60.0 / bpm * bpb;
-        if (n > (int) barSamples)
-            n = (int) (std::floor (n / barSamples) * barSamples);
+        // end on a bar line
+        const double bars = std::floor (km::tempoBeatAtSeconds (capBpm, capChanges, n / engineRate) / bpb + 1.0e-6);
+        const int barEnd = (int) std::round (km::tempoSecondsAt (capBpm, capChanges, bars * bpb) * engineRate);
+        if (bars >= 1.0 && barEnd < n)
+            n = barEnd;
         if (n > (int) (engineRate * 0.5))
         {
             s = std::make_shared<SourceAudio>();
@@ -737,7 +872,8 @@ void KoolaidProcessor::finishCapture()
     {
         if (model.tempoSync)
         {
-            model.bpm = captureBpm.load();
+            model.bpm = capBpm;
+            model.tempoChanges = capChanges;
             model.tsNum = hostNum.load();
             model.tsDen = hostDen.load();
         }
@@ -992,7 +1128,7 @@ juce::String KoolaidProcessor::exportRangeLabel (ExportRange r) const
     // Impact / Sub Boom can add a tail after the clip
     double clip = model.clipLengthBeats();
     if (currentResult != nullptr && currentResult->source == model.music && currentResult->samplesPerBeat > 0)
-        clip = juce::jmax (clip, currentResult->length / currentResult->samplesPerBeat);
+        clip = juce::jmax (clip, currentResult->beatOf ((double) currentResult->length));
     switch (r)
     {
         case ExportRange::FullClip:  return "FULL CLIP (" + formatLength (clip, bpb) + ")";
@@ -1005,7 +1141,7 @@ juce::String KoolaidProcessor::exportRangeLabel (ExportRange r) const
         {
             double end = model.zoneEnd + model.inBeats;
             if (currentResult != nullptr && currentResult->source == model.music && currentResult->samplesPerBeat > 0)
-                end = juce::jmax (end, model.zoneEnd + currentResult->postLength / currentResult->samplesPerBeat);
+                end = juce::jmax (end, currentResult->beatOf ((double) (currentResult->zoneEnd + currentResult->postLength)));
             end = std::ceil (end / bpb - 1.0e-6) * bpb;   // whole bars, so it lands on the grid
             return juce::String (r == ExportRange::Transition ? "THIS TRANSITION (" : "THIS TRANSITION: STEMS (")
                  + formatLength (end - model.zoneStart, bpb) + ")";
@@ -1033,10 +1169,11 @@ juce::Array<juce::File> KoolaidProcessor::exportAudio (juce::String& error)
     {
         const auto& srcClip = model.drums != nullptr ? model.drums : model.music;
         auto a = std::make_shared<DrumAnalysis> (analyseDrums (srcClip->audio, srcClip->sampleRate, model.samplesPerBeat (srcClip->sampleRate),
-                                                               model.beatsPerBar(), model.sensSnare, model.sens808, model.sensHats));
+                                                               model.beatsPerBar(), model.sensSnare, model.sens808, model.sensHats,
+                                                               &model.tempoChanges));
         a->key = detectKey (model.music->audio, model.music->sampleRate);
         a->sections = detectSections (model.music->audio, model.music->sampleRate, model.samplesPerBeat (model.music->sampleRate),
-                                      model.beatsPerBar(), a.get());
+                                      model.beatsPerBar(), a.get(), &model.tempoChanges);
         analysis = a;
     }
     // Reuse the render already on screen when it's up to date (no second render, no wait)
@@ -1055,10 +1192,13 @@ juce::Array<juce::File> KoolaidProcessor::exportAudio (juce::String& error)
         {
             // OUT, IN and anything ringing on after the seam, rounded up to whole bars
             a = (int) r->zoneStart;
-            const double spbR = r->samplesPerBeat, bar = model.beatsPerBar() * spbR;
-            const double end = (double) r->zoneEnd + juce::jmax (model.inBeats * spbR, (double) r->postLength);
+            const double bpbR = model.beatsPerBar();
+            const double startBeat = r->beatOf ((double) r->zoneStart);
+            const double endBeat = juce::jmax (r->beatOf ((double) r->zoneEnd) + model.inBeats,
+                                               r->beatOf ((double) (r->zoneEnd + r->postLength)));
             // (a few samples of rounding mustn't add a whole extra bar)
-            b = (int) juce::jmin ((double) total, std::round (a + std::ceil ((end - a - 8.0) / bar) * bar));
+            const double bars = std::ceil ((endBeat - startBeat) / bpbR - 1.0e-3);
+            b = (int) juce::jmin ((double) total, std::round (r->sampleOf (startBeat + bars * bpbR)));
             break;
         }
         default: break;
@@ -1112,7 +1252,7 @@ juce::Array<juce::File> KoolaidProcessor::exportAudio (juce::String& error)
     for (auto& [label, buffer] : outputs)
     {
         const juce::String base = "Koolaid Man - " + settings.presetName + " - " + label + " - "
-                                + juce::String (model.bpm, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + "bpm - bar "
+                                + juce::String (model.bpmAt (model.zoneEnd), 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + "bpm - bar "
                                 + exportLandingBar().upToFirstOccurrenceOf (".", false, false);
         auto file = exportFolder().getNonexistentChildFile (juce::File::createLegalFileName (base), aiff ? ".aif" : ".wav", false);
 
@@ -1152,6 +1292,11 @@ void KoolaidProcessor::getStateInformation (juce::MemoryBlock& destData)
     juce::ValueTree t ("KOOLAID");
     t.setProperty ("version", 1, nullptr);
     t.setProperty ("bpm", model.bpm, nullptr);
+    {
+        juce::StringArray tm;   // "beat:bpm" per tempo change
+        for (const auto& c : model.tempoChanges) tm.add (juce::String (c.beat, 6) + ":" + juce::String (c.bpm, 6));
+        t.setProperty ("tempoMap", tm.joinIntoString (";"), nullptr);
+    }
     t.setProperty ("tempoSync", model.tempoSync, nullptr);
     t.setProperty ("tsNum", model.tsNum, nullptr);
     t.setProperty ("tsDen", model.tsDen, nullptr);
@@ -1301,6 +1446,15 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
         return std::isfinite (v) ? juce::jlimit (lo, hi, v) : fallback;
     };
     model.bpm = num ("bpm", model.bpm, 20.0, 400.0);
+    model.tempoChanges.clear();
+    for (const auto& item : juce::StringArray::fromTokens (t.getProperty ("tempoMap").toString(), ";", ""))
+    {
+        const double beat = item.upToFirstOccurrenceOf (":", false, false).getDoubleValue();
+        const double v = item.fromFirstOccurrenceOf (":", false, false).getDoubleValue();
+        if (std::isfinite (beat) && std::isfinite (v) && beat > 0.0 && beat < 1.0e6 && v >= 20.0 && v <= 400.0
+            && (model.tempoChanges.empty() || beat > model.tempoChanges.back().beat))
+            model.tempoChanges.push_back ({ beat, v });
+    }
     model.tempoSync = t.getProperty ("tempoSync", model.tempoSync);
     model.tsNum = (int) num ("tsNum", model.tsNum, 1.0, 32.0);
     {

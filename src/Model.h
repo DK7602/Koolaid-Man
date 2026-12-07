@@ -326,14 +326,80 @@ struct SongB
 
 /** Everything the renderer needs. Copied by value onto the render thread
     (audio is shared through shared_ptr). */
+/** A point where the song's tempo changes: from 'beat' (quarter notes from the clip's start) on,
+    it runs at 'bpm'. */
+struct TempoChange
+{
+    double beat = 0.0, bpm = 120.0;
+    bool operator== (const TempoChange& o) const noexcept { return beat == o.beat && bpm == o.bpm; }
+    bool operator!= (const TempoChange& o) const noexcept { return ! operator== (o); }
+};
+/** Seconds from the clip's start to 'beat', for a song starting at 'bpm' with these changes. */
+double tempoSecondsAt (double bpm, const std::vector<TempoChange>&, double beat) noexcept;
+/** The beat at 'seconds' from the clip's start. */
+double tempoBeatAtSeconds (double bpm, const std::vector<TempoChange>&, double seconds) noexcept;
+
+/** Where, between two audio blocks, the tempo changed: the first block started at beat p0 at bpm0,
+    the next one, 'seconds' later, at beat p1 at bpm1. Snapped to the nearest 1/16 when one is
+    that close (tempo-track points sit on the grid). */
+double tempoChangePoint (double p0, double p1, double bpm0, double bpm1, double seconds) noexcept;
+
+/** What one stretch of playback heard of the DAW's tempo track: from beat 'from' to 'to', starting at
+    'startBpm', with these changes along the way (beats on the DAW's timeline, in quarter notes). */
+struct TempoPass
+{
+    double from = 0.0, to = 0.0, startBpm = 0.0;
+    std::vector<TempoChange> changes;
+    bool open = false;   // still playing
+};
+
+/** Builds TempoPasses from what the audio thread reports, block by block (message thread). */
+class TempoLearner
+{
+public:
+    void start (double ppq, double bpm);
+    void progress (double ppq, double bpm);
+    void change (double ppq, double bpm);
+    void end (double ppq);
+    /** Forget the stretch being heard (the transport jumped, or messages were lost). */
+    void reset() { if (pass.open) end (pass.to); }
+
+    bool hasPass() const noexcept { return started; }
+    const TempoPass& current() const noexcept { return pass; }   // the latest stretch (maybe still playing)
+    /** True once after the pass changed. */
+    bool takeChanged() noexcept { const bool c = changed; changed = false; return c; }
+
+private:
+    TempoPass pass;
+    bool started = false, changed = false;
+};
+
+/** Merges a pass, moved to clip beats, into a song's tempo (bpm at the clip's start + changes).
+    Inside [pass.from, pass.to] what was heard replaces the map; before it the map stays; after
+    it the tempo heard last carries on up to the map's next change. A pass that starts mid-song
+    on a song with no changes yet and hears no change itself sets the whole song's tempo (a DAW
+    without a tempo track, whose tempo was changed). Returns true when the map changed. */
+bool mergeTempoPass (double& bpm, std::vector<TempoChange>& changes, const TempoPass& clipPass, double clipBeats);
+
+/** The DAW's tempo at one point (stopped). With no changes known it is the whole song's tempo;
+    otherwise it updates the stretch between the changes that it falls in. Returns true when the
+    map changed. */
+bool mergeTempoPoint (double& bpm, std::vector<TempoChange>& changes, double beat, double hostBpm);
+
 struct DropModel
 {
     ClipPtr music;       // AUDIO 1
     ClipPtr drums;       // AUDIO 2 (optional drum/808 stem)
     std::map<juce::String, ClipPtr> samples;   // your own riser / impact samples, by Move::sampleId
 
-    double bpm = 130.0;
+    double bpm = 130.0;              // the tempo at the clip's start
     bool tempoSync = true;
+
+    // A tempo that changes along the song (your DAW's tempo track, learned as it plays): from
+    // each change's beat on, the song runs at that change's tempo. Empty = 'bpm' all the way.
+    // Beats are quarter notes from the clip's start, like every other position here.
+    using TempoChange = km::TempoChange;
+    std::vector<TempoChange> tempoChanges;   // sorted by beat, every beat > 0
     int tsNum = 4, tsDen = 4;
     int clipStartBar = 1;            // session bar where the clip starts (as your DAW numbers it)
     int firstBar = 1;                // the number your DAW gives the project's very first bar:
@@ -370,8 +436,30 @@ struct DropModel
     int analysisRequest = 0;         // bump to force re-analysis
 
     double beatsPerBar() const noexcept { return tsNum * 4.0 / tsDen; }
+    /** Samples per beat at the clip's start (the whole song when the tempo never changes). */
     double samplesPerBeat (double sr) const noexcept { return sr * 60.0 / bpm; }
     double clipLengthBeats() const;  // music clip length in beats
+
+    // ---- positions on a song whose tempo may change
+    bool hasTempoChanges() const noexcept { return ! tempoChanges.empty(); }
+    double bpmAt (double beat) const noexcept;                   // the tempo at a beat
+    double secondsAt (double beat) const noexcept;               // seconds from the clip's start
+    double beatAtSeconds (double seconds) const noexcept;
+    double beatToSample (double beat, double sr) const noexcept
+    {
+        return tempoChanges.empty() ? beat * samplesPerBeat (sr) : secondsAt (beat) * sr;
+    }
+    double sampleToBeat (double sample, double sr) const noexcept
+    {
+        return tempoChanges.empty() ? sample / samplesPerBeat (sr) : beatAtSeconds (sample / sr);
+    }
+    double samplesPerBeatAt (double beat, double sr) const noexcept { return sr * 60.0 / bpmAt (beat); }
+    /** Average samples per beat over [a, b): exact for lengths (a span of beats lasts this x its length). */
+    double samplesPerBeatOver (double a, double b, double sr) const noexcept;
+    /** The OUT part's tempo (its average when the tempo changes inside it). */
+    double zoneBpm() const noexcept { return 60.0 * 48000.0 / samplesPerBeatOver (zoneStart, zoneEnd, 48000.0); }
+    /** The tempo for display: "148" or "148>136" when it changes. */
+    juce::String tempoText() const;
 };
 
 juce::String formatBarPosition (double beatsFromClipStart, const DropModel&, bool withSixteenths = true);
