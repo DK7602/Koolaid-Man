@@ -162,9 +162,10 @@ private:
         const void* clip = nullptr; const void* drums = nullptr;
         float s1 = -1, s2 = -1, s3 = -1; double bpm = 0; double bpb = 0; int req = -1;
         std::vector<TempoChange> tempoChanges;
+        juce::uint64 lineage = 0;
         bool operator== (const AnalysisKey& o) const
         {
-            return clip == o.clip && drums == o.drums && s1 == o.s1 && s2 == o.s2 && s3 == o.s3 && bpm == o.bpm && bpb == o.bpb && req == o.req
+            return clip == o.clip && lineage == o.lineage && drums == o.drums && s1 == o.s1 && s2 == o.s2 && s3 == o.s3 && bpm == o.bpm && bpb == o.bpb && req == o.req
                 && tempoChanges == o.tempoChanges;
         }
     } cachedKey;

@@ -134,6 +134,7 @@ private:
     void doExport (bool forDrag, const juce::MouseEvent* dragEvent);
     void toggleSync();
     void setTab (int);
+    void showCaptureMenu();
     void askNumber (const juce::String& title, const juce::String& message, const juce::String& initial,
                     std::function<void (const juce::String&)> onOk);
 
@@ -216,6 +217,7 @@ private:
 
     int lastResultVersion = -1;
     bool lastPlaying = false, lastSync = false, lastCapture = false, lastCapturing = false;
+    juce::String lastFollowKey, lastTempoText;
     double lastBpm = -1.0;
     int flashCountdown = 0;
     juce::Component::SafePointer<Btn> flashing;

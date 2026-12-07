@@ -1,4 +1,5 @@
 #include "Model.h"
+#include <atomic>
 
 namespace km
 {
@@ -649,6 +650,26 @@ double tempoBeatAtSeconds (double bpm, const std::vector<TempoChange>& changes, 
         t = juce::jmax (1.0, c.bpm);
     }
     return at + (seconds - sec) * t / 60.0;
+}
+
+juce::uint64 newClipLineage()
+{
+    static std::atomic<juce::uint64> next { 1 };
+    return next.fetch_add (1);
+}
+
+bool ClipData::sameRangeAs (const ClipData& older, juce::int64 start, juce::int64 end) const
+{
+    if (&older == this) return true;
+    if (lineage == 0 || older.lineage != lineage || older.version > version
+        || older.audio.getNumSamples() != audio.getNumSamples() || older.sampleRate != sampleRate)
+        return false;
+    if (version > older.version && (patches.empty() || patches.front().version > older.version + 1))
+        return false;   // the history doesn't reach back that far
+    for (const auto& p : patches)
+        if (p.version > older.version && p.start < end && p.end > start)
+            return false;
+    return true;
 }
 
 double tempoChangePoint (double p0, double p1, double bpm0, double bpm1, double seconds) noexcept

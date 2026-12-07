@@ -2271,6 +2271,60 @@ int main (int argc, char** argv)
         failures += fails;
     }
 
+    // ---- FOLLOW MIX: a patched copy of the song re-renders only the transitions it touched
+    {
+        int fails = 0;
+        auto fail = [&] (const juce::String& what) { std::cout << "FAIL: follow mix: " << what << "\n"; ++fails; };
+        auto base = std::make_shared<ClipData>();
+        base->sampleRate = sr;
+        base->audio = makeBeat (sr, bpm, 32);
+        base->lineage = newClipLineage();
+        DropModel m = model;
+        m.music = base;
+        m.zoneStart = 96.0;   // bars 25-28
+        m.zoneEnd = 112.0;
+        auto an = std::make_shared<DrumAnalysis> (analyseDrums (base->audio, sr, m.samplesPerBeat (sr), 4.0, 0.55f, 0.55f, 0.55f));
+        ZoneCache cache;
+        auto r1 = renderDrop (m, an, 1, &cache);
+        const size_t entries = cache.entries.size();
+
+        auto patched = [&] (const ClipPtr& from, double beat0, double beat1)
+        {
+            auto c = std::make_shared<ClipData> (*from);
+            c->version = from->version + 1;
+            const auto a = (juce::int64) m.beatToSample (beat0, sr), b = (juce::int64) m.beatToSample (beat1, sr);
+            for (int ch = 0; ch < 2; ++ch)
+                for (auto i = a; i < b; ++i) c->audio.setSample (ch, (int) i, c->audio.getSample (ch, (int) i) * 0.5f);
+            c->patches.push_back ({ c->version, a, b });
+            return c;
+        };
+        // the mix changed in bars 1-2: far from the transition
+        auto c1 = patched (base, 0.0, 8.0);
+        if (! c1->sameRangeAs (*base, (juce::int64) m.beatToSample (90.0, sr), (juce::int64) m.beatToSample (120.0, sr))
+            || c1->sameRangeAs (*base, 0, 1000))
+            fail ("which parts changed");
+        m.music = c1;
+        auto r2 = renderDrop (m, an, 2, &cache);
+        if (cache.entries.size() != entries) fail ("a transition the change didn't touch was rendered again");
+        bool sameZone = true, newOutside = true;
+        for (auto i = r1->zoneStart; i < r1->zoneEnd && sameZone; i += 7)
+            sameZone = r1->mixAt (0, i) == r2->mixAt (0, i);
+        for (int i = 1000; i < 20000 && newOutside; i += 7)
+            newOutside = std::abs (r2->mixAt (0, i) - c1->audio.getSample (0, i)) < 1.0e-7f;
+        if (! sameZone || ! newOutside) fail ("the updated song doesn't play the new bars around the reused transition");
+        // ...and in the transition's bars: it's rendered again
+        auto c2 = patched (c1, 100.0, 104.0);
+        m.music = c2;
+        auto r3 = renderDrop (m, an, 3, &cache);
+        if (cache.entries.size() != entries + 1) fail ("a transition whose bars changed wasn't rendered again");
+        if (! c2->sameRangeAs (*base, (juce::int64) m.beatToSample (40.0, sr), (juce::int64) m.beatToSample (60.0, sr))
+            || c2->sameRangeAs (*base, 0, 1000) || c2->sameRangeAs (*c1, (juce::int64) m.beatToSample (101.0, sr), (juce::int64) m.beatToSample (102.0, sr)))
+            fail ("which parts changed, two updates on");
+        if (! checkBuffer (full (*r3), "follow mix render")) ++fails;
+        std::cout << "follow mix (patched song, render reuse): " << (fails == 0 ? "ok" : "FAILED") << "\n";
+        failures += fails;
+    }
+
     // ---- formatting
     std::cout << "bar pos 32 beats -> " << formatBarPosition (32.0, model) << ", 16 beats long -> " << formatLength (16.0, 4.0) << "\n";
     if (formatBarPosition (32.0, model) != "9.1.1") { std::cout << "FAIL bar format\n"; ++failures; }

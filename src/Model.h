@@ -210,7 +210,19 @@ struct ClipData
     juce::AudioBuffer<float> audio;   // at engineRate
     double sampleRate = 48000.0;
     juce::String name;
+
+    // FOLLOW MIX keeps the song up to date by patching the bars that changed into a new copy.
+    // Copies patched from one another share a lineage, and each knows which samples every
+    // patch changed, so renders and analysis of the parts that didn't change can be reused.
+    juce::uint64 lineage = 0;         // 0 = none
+    int version = 0;
+    struct Patch { int version = 0; juce::int64 start = 0, end = 0; };
+    std::vector<Patch> patches;       // the lineage's patches so far (oldest first, the last 256)
+    /** True when samples [start, end) are the same here as in 'older' (an earlier copy). */
+    bool sameRangeAs (const ClipData& older, juce::int64 start, juce::int64 end) const;
 };
+/** A fresh lineage id for a clip made from a file / capture. */
+juce::uint64 newClipLineage();
 using ClipPtr = std::shared_ptr<const ClipData>;
 
 //==============================================================================

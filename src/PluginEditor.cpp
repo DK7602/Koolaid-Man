@@ -321,8 +321,8 @@ KoolaidEditor::KoolaidEditor (KoolaidProcessor& p) : AudioProcessorEditor (p), p
     barsBox.onClick = [this] { if (proc.hasMusic()) askClipBar(); };
     barsBox.setMouseCursor (juce::MouseCursor::PointingHandCursor);
     barsBox.setTooltip ("Where this audio sits in your project - click to change the start bar");
-    captureBtn.onClick = [this] { proc.armCapture (! proc.isCaptureArmed()); refreshTransport(); waveform.repaint(); };
-    captureBtn.setTooltip ("CAPTURE: arm, then press play in your DAW. Records this track's audio from the next bar line until you stop.");
+    captureBtn.onClick = [this] { showCaptureMenu(); };
+    captureBtn.setTooltip ("CAPTURE / FOLLOW MIX: take the song in from your DAW once, or keep it up to date every time your DAW plays it");
 
     waveform.onZoneEdited = [this] { zoneEdited(); };
     waveform.onLanesEdited = [this]
@@ -594,9 +594,26 @@ void KoolaidEditor::timerCallback()
         if (cards) cards->refresh();
     }
 
-    if (proc.getModel().bpm != lastBpm)
+    // FOLLOW MIX status (what needs a listen / was just updated)
+    {
+        const auto& fs = proc.getFollowStatus();
+        const auto now = juce::Time::getMillisecondCounter();
+        const juce::String key = juce::String ((int) proc.isFollowingMix()) + "/" + juce::String ((int) fs.replay.size()) + "/"
+                               + juce::String ((int) fs.missed) + "/" + juce::String ((juce::int64) fs.lastUpdateMs) + "/"
+                               + juce::String ((int) (fs.lastUpdateMs != 0 && now - fs.lastUpdateMs < 4000));
+        if (key != lastFollowKey)
+        {
+            lastFollowKey = key;
+            waveform.repaint();
+            transitionView.repaint();
+            refreshTransport();
+        }
+    }
+
+    if (proc.getModel().bpm != lastBpm || proc.getModel().tempoText() != lastTempoText)
     {
         lastBpm = proc.getModel().bpm;
+        lastTempoText = proc.getModel().tempoText();
         refreshAll();
     }
 
@@ -622,7 +639,7 @@ void KoolaidEditor::refreshTransport()
     loopBtn.setGlow (s.loop ? col::cyan : juce::Colours::transparentBlack);
     const bool blinkOn = (juce::Time::getMillisecondCounter() / 400) % 2 == 0;
     captureBtn.setGlow (lastCapturing ? (blinkOn ? juce::Colours::red : col::hotPink)
-                                      : (lastCapture ? col::hotPink : juce::Colours::transparentBlack));
+                                      : (lastCapture ? col::hotPink : (proc.isFollowingMix() ? col::lime : juce::Colours::transparentBlack)));
     const bool sync = proc.getSyncPreview();
     previewBtn.setLit (sync);
     syncSessionBtn.setLit (sync);
@@ -1126,6 +1143,7 @@ void KoolaidEditor::showLoadMenu (juce::Component* target)
     menu.addSectionHeader ("DRAG IN AUDIO");
     menu.addItem (1, "Load Audio File (AUDIO 1)...");
     menu.addItem (2, proc.isCaptureArmed() ? "Disarm Capture" : "Capture From This Track (arm, then press play)");
+    menu.addItem (6, "Follow My Mix (keep the song up to date as your DAW plays)", proc.hasMusic(), proc.isFollowingMix());
     menu.addItem (3, "Load Drum / 808 Stem (AUDIO 2)...");
     menu.addSeparator();
     menu.addItem (4, "Clear AUDIO 1", proc.hasMusic());
@@ -1137,6 +1155,23 @@ void KoolaidEditor::showLoadMenu (juce::Component* target)
         else if (r == 3) chooseFile (1);
         else if (r == 4) { proc.clearSlot (0); refreshAll(); }
         else if (r == 5) { proc.clearSlot (1); refreshAll(); }
+        else if (r == 6) { proc.setFollowMix (! proc.isFollowingMix()); refreshTransport(); waveform.repaint(); }
+    });
+}
+
+void KoolaidEditor::showCaptureMenu()
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("TAKE THE SONG IN FROM YOUR DAW");
+    menu.addItem (1, proc.isCaptureArmed() ? "Disarm Capture" : "Capture Once (arm, then press play: from the next bar until you stop)");
+    menu.addSeparator();
+    menu.addItem (2, "FOLLOW MY MIX: keep the song up to date every time your DAW plays it", proc.hasMusic(), proc.isFollowingMix());
+    menu.addItem (-1, proc.hasMusic() ? "Mix, vocals, master: bars that changed are updated and their transitions re-rendered. No re-exporting."
+                                      : "Load or capture the song once first, then switch this on.", false);
+    menu.showMenuAsync (menuOptionsFor (&captureBtn), [this] (int r)
+    {
+        if (r == 1) { proc.armCapture (! proc.isCaptureArmed()); refreshTransport(); waveform.repaint(); }
+        else if (r == 2) { proc.setFollowMix (! proc.isFollowingMix()); refreshTransport(); waveform.repaint(); }
     });
 }
 

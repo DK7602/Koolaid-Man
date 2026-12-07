@@ -496,9 +496,21 @@ struct ZoneCache::Entry
     juce::uint32 lastUse = 0;
 };
 
+// the cached zone's song is this one, or an earlier copy of it (FOLLOW MIX) that only differs
+// away from the zone
+static bool sameMusic (const ZoneCache::Entry& e, const DropModel& model)
+{
+    if (e.music == model.music) return true;
+    if (e.music == nullptr || model.music == nullptr || model.songB.clip != nullptr || e.segment == nullptr) return false;
+    const double sr = model.music->sampleRate;
+    const auto margin = (juce::int64) juce::jmax (8.0 * sr, model.beatToSample (model.zoneStart + 4.0 * model.beatsPerBar(), sr)
+                                                            - model.beatToSample (model.zoneStart, sr));
+    return model.music->sameRangeAs (*e.music, e.segment->start - margin, e.segment->start + e.segment->total + margin);
+}
+
 static bool sameContext (const ZoneCache::Entry& e, const DropModel& model, const AnalysisPtr& analysis)
 {
-    if (e.music != model.music || e.analysis != analysis || e.bpm != model.bpm || e.tempoChanges != model.tempoChanges || e.tsNum != model.tsNum || e.tsDen != model.tsDen
+    if (! sameMusic (e, model) || e.analysis != analysis || e.bpm != model.bpm || e.tempoChanges != model.tempoChanges || e.tsNum != model.tsNum || e.tsDen != model.tsDen
         || e.keyMode != model.keyMode || e.samples.size() != model.samples.size())
         return false;
     for (auto& [id, clip] : model.samples)
@@ -679,6 +691,7 @@ ResultPtr renderDrop (const DropModel& model, AnalysisPtr analysis, int version,
                 {
                     seg = e->segment;
                     e->lastUse = ++cache->clock;
+                    e->music = model.music;   // (an updated copy of the same song: let the old one go)
                     break;
                 }
         if (seg == nullptr)
@@ -858,7 +871,9 @@ void RenderThread::run()
         AnalysisPtr analysis;
         {
             AnalysisKey key;
-            key.clip = job->music.get();
+            // (an updated copy of the same song, from FOLLOW MIX, keeps its analysis)
+            key.clip = job->music != nullptr && job->music->lineage != 0 ? nullptr : job->music.get();
+            key.lineage = job->music != nullptr ? job->music->lineage : 0;
             key.drums = job->drums.get();
             key.s1 = job->sensSnare; key.s2 = job->sens808; key.s3 = job->sensHats;
             key.bpm = job->bpm; key.bpb = job->beatsPerBar(); key.req = job->analysisRequest;

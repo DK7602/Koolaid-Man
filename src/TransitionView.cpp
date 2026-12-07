@@ -272,12 +272,16 @@ void TransitionView::paint (juce::Graphics& g)
         g.fillRect (x1 - (active ? 1.0f : 0.5f), songTop, active ? 2.0f : 1.0f, songBottom - songTop);
 
         // a chip with the kind and where it lands
-        const juce::String label = transitionKindShort (t.kind) + " " + juce::String (m.clipStartBar + (int) std::floor (t.zoneEnd / bpb + 1.0e-6)) + ".1";
+        // FOLLOW MIX: its bars changed while it played - play it once more to hear the new mix
+        const auto& replay = proc.getFollowStatus().replay;
+        const bool stale = proc.isFollowingMix() && std::find (replay.begin(), replay.end(), t.id) != replay.end();
+        const juce::String label = transitionKindShort (t.kind) + " " + juce::String (m.clipStartBar + (int) std::floor (t.zoneEnd / bpb + 1.0e-6)) + ".1"
+                                 + (stale ? "  PLAY AGAIN" : "");
         const auto f = sk.bold (14.0f);
         const float cw = juce::GlyphArrangement::getStringWidth (f, label) + 30.0f;
         juce::Rectangle<float> chip (juce::jmax (song.getX(), x1 - cw * 0.5f), songTop + 3.0f, cw, 18.0f);
         chip = chip.withX (juce::jmin (chip.getX(), song.getRight() - cw));
-        g.setColour (active ? col::hotPink : juce::Colour (0xff3a2550).withAlpha (0.9f));
+        g.setColour (stale ? juce::Colour (0xffe08a00) : (active ? col::hotPink : juce::Colour (0xff3a2550).withAlpha (0.9f)));
         g.fillRoundedRectangle (chip, 9.0f);
         g.setColour (juce::Colours::white.withAlpha (active ? 0.9f : 0.5f));
         g.drawRoundedRectangle (chip, 9.0f, 1.0f);

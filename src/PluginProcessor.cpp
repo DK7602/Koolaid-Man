@@ -393,6 +393,10 @@ void KoolaidProcessor::processMain (juce::AudioBuffer<float>& buffer)
             r = offlineHold.get();   // owned by offlineHold for the whole block
     }
 
+    // FOLLOW MIX: note what's coming in (before anything below changes the buffer)
+    if (followMixOn.load (std::memory_order_acquire) && hostIsPlaying && hasPpq && r != nullptr && r->source != nullptr && numIn > 0)
+        recordTape (buffer, *r, ppq);
+
     // Preview Level: ramped across the block so automation doesn't zipper
     const float gainTarget = juce::Decibels::decibelsToGain (outputParam->get());
     const float gain0 = lastGain;
@@ -569,6 +573,7 @@ void KoolaidProcessor::timerCallback()
     }
 
     learnTempo();
+    takeInMix();
 
     if (captureDone.load())
         finishCapture();
@@ -701,6 +706,271 @@ void KoolaidProcessor::learnTempo()
                              + " (" + juce::String ((int) model.tempoChanges.size()) + " change(s))");
         modelChanged (false);
     }
+}
+
+//==============================================================================
+// FOLLOW MIX
+void KoolaidProcessor::setFollowMix (bool on)
+{
+    settings.followMix = on;
+    if (on && tapeAudio.getNumSamples() < tapeFrames)
+    {
+        tapeAudio.setSize (2, tapeFrames);   // (the audio thread only writes once followMixOn is set)
+        tapeAudio.clear();
+    }
+    if (! on)
+    {
+        takes.clear();
+        readyPatches.clear();
+        followStatus.replay.clear();
+        cleanHeard.clear();
+    }
+    followMixOn.store (on, std::memory_order_release);
+}
+
+void KoolaidProcessor::recordTape (const juce::AudioBuffer<float>& buffer, const RenderResult& r, double ppq) noexcept
+{
+    const int n = buffer.getNumSamples();
+    const double sr = getSampleRate() > 0 ? getSampleRate() : engineRate;
+    if (n <= 0 || std::abs (r.sampleRate - sr) > 0.5) return;
+    const double clipStartPpq = (clipStartBar.load() - firstBarNumber.load()) * beatsPerBarAtomic.load();
+    const auto first = (juce::int64) std::llround (r.sampleOf (ppq - clipStartPpq));   // (the nearest sample, so passes line up exactly)
+    if (first + n <= 0 || first >= (juce::int64) r.source->audio.getNumSamples()) return;
+    // offline (an export) there's no deadline: wait for the timer to make room rather than lose audio
+    if (tapeAudioFifo.getFreeSpace() < n || tapeHeadFifo.getFreeSpace() < 1)
+    {
+        if (isNonRealtime())
+            for (int i = 0; i < 5000 && (tapeAudioFifo.getFreeSpace() < n || tapeHeadFifo.getFreeSpace() < 1); ++i)
+                juce::Thread::sleep (1);
+        if (tapeAudioFifo.getFreeSpace() < n || tapeHeadFifo.getFreeSpace() < 1)
+        {
+            tapeLost.store (true);
+            return;
+        }
+    }
+    const int numIn = juce::jmin (getTotalNumInputChannels(), buffer.getNumChannels());
+    {
+        const auto w = tapeAudioFifo.write (n);
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const int src = juce::jmin (ch, numIn - 1);
+            if (w.blockSize1 > 0) tapeAudio.copyFrom (ch, w.startIndex1, buffer, src, 0, w.blockSize1);
+            if (w.blockSize2 > 0) tapeAudio.copyFrom (ch, w.startIndex2, buffer, src, w.blockSize1, w.blockSize2);
+        }
+    }
+    const auto h = tapeHeadFifo.write (1);
+    tapeHeads[(size_t) (h.blockSize1 > 0 ? h.startIndex1 : h.startIndex2)] = { first, n };
+}
+
+void KoolaidProcessor::takeInMix()
+{
+    // read everything queued (also when FOLLOW MIX is off or there's no song, so the queue empties)
+    const auto music = model.music;
+    const bool use = settings.followMix && music != nullptr && music->audio.getNumSamples() > 0;
+    if (tapeLost.exchange (false))
+    {
+        if (use) followStatus.missed = true;
+        for (auto& [b, t] : takes) evaluateTake (t);
+        takes.clear();
+        tapeNext = -1;
+    }
+    const double sr = music != nullptr ? music->sampleRate : engineRate;
+    const double bpb = model.beatsPerBar();
+    const juce::int64 clipLen = music != nullptr ? music->audio.getNumSamples() : 0;
+    while (tapeHeadFifo.getNumReady() > 0)
+    {
+        TapeHead head;
+        {
+            const auto rd = tapeHeadFifo.read (1);
+            head = tapeHeads[(size_t) (rd.blockSize1 > 0 ? rd.startIndex1 : rd.startIndex2)];
+        }
+        if (tapeScratch.getNumSamples() < head.len) tapeScratch.setSize (2, head.len, false, false, true);
+        {
+            const auto rd = tapeAudioFifo.read (head.len);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                if (rd.blockSize1 > 0) tapeScratch.copyFrom (ch, 0, tapeAudio, ch, rd.startIndex1, rd.blockSize1);
+                if (rd.blockSize2 > 0) tapeScratch.copyFrom (ch, rd.blockSize1, tapeAudio, ch, rd.startIndex2, rd.blockSize2);
+            }
+        }
+        if (! use) continue;
+        if (tapeNext >= 0 && std::abs (head.pos - tapeNext) <= 2)
+            head.pos = tapeNext;   // (a sample of rounding in the host's position: it's still one stretch)
+        if (tapeNext >= 0 && head.pos != tapeNext)
+        {
+            // the transport jumped (or started again): what we had is complete
+            for (auto& [b, t] : takes) evaluateTake (t);
+            takes.clear();
+        }
+        tapeNext = head.pos + head.len;
+
+        // split the block over the bars it covers
+        juce::int64 pos = juce::jmax<juce::int64> (0, head.pos);
+        const juce::int64 end = juce::jmin (clipLen, head.pos + head.len);
+        while (pos < end)
+        {
+            const int bar = (int) std::floor (model.sampleToBeat ((double) pos, sr) / bpb + 1.0e-9);
+            auto it = takes.find (bar);
+            if (it == takes.end())
+            {
+                BarTake t;
+                t.start = juce::jlimit<juce::int64> (0, clipLen, (juce::int64) std::llround (model.beatToSample (bar * bpb, sr)));
+                t.end = juce::jlimit<juce::int64> (t.start, clipLen, (juce::int64) std::llround (model.beatToSample ((bar + 1) * bpb, sr)));
+                if (t.end <= pos) t.end = juce::jmin (clipLen, pos + 1);   // (rounding at a bar line)
+                t.start = juce::jmin (t.start, pos);
+                t.audio.setSize (2, (int) (t.end - t.start));
+                it = takes.emplace (bar, std::move (t)).first;
+            }
+            auto& t = it->second;
+            if (t.to >= 0 && pos != t.to)
+            {
+                evaluateTake (t);   // a gap in the middle of the bar: start over from here
+                t.from = t.to = -1;
+                t.diff = t.ref = t.heard = 0.0;
+            }
+            const juce::int64 chunkEnd = juce::jmin (end, t.end);
+            const int len = (int) (chunkEnd - pos);
+            if (len <= 0) break;
+            const int srcOff = (int) (pos - head.pos), dstOff = (int) (pos - t.start);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                t.audio.copyFrom (ch, dstOff, tapeScratch, ch, srcOff, len);
+                const float* x = tapeScratch.getReadPointer (ch, srcOff);
+                const float* y = music->audio.getReadPointer (juce::jmin (ch, music->audio.getNumChannels() - 1), (int) pos);
+                double d = 0.0, r = 0.0, h = 0.0;
+                for (int i = 0; i < len; ++i)
+                {
+                    d += (double) (x[i] - y[i]) * (x[i] - y[i]);
+                    r += (double) y[i] * y[i];
+                    h += (double) x[i] * x[i];
+                }
+                t.diff += d; t.ref += r; t.heard += h;
+            }
+            if (t.from < 0) t.from = pos;
+            t.to = chunkEnd;
+            pos = chunkEnd;
+            if (t.to >= t.end)
+            {
+                evaluateTake (t);
+                takes.erase (it);
+            }
+        }
+    }
+    if (! use)
+    {
+        takes.clear();
+        readyPatches.clear();
+        tapeNext = -1;
+        return;
+    }
+    if (! hostPlaying.load() && ! takes.empty())
+    {
+        for (auto& [b, t] : takes) evaluateTake (t);   // stopped part-way through a bar
+        takes.clear();
+        tapeNext = -1;
+    }
+    const auto now = juce::Time::getMillisecondCounter();
+    if (! readyPatches.empty() && (! hostPlaying.load() || now - lastPatchMs > 1500 || readyPatches.size() > 16))
+        applyMixPatches();
+}
+
+void KoolaidProcessor::evaluateTake (BarTake& t)
+{
+    const juce::int64 n = t.to - t.from;
+    const auto music = model.music;
+    if (n <= 0 || music == nullptr) return;
+    const double sr = music->sampleRate;
+    if (n < (juce::int64) (0.05 * sr)) return;   // too little to judge
+    const double samples = 2.0 * (double) n;
+    // nothing coming in where the song plays (a muted bus, a soloed track): leave it alone
+    const bool silentIn = t.heard < samples * 1.0e-7, songThere = t.ref > samples * 1.0e-5;
+    if (silentIn && songThere)
+    {
+        followStatus.ignoredSilence = true;
+        return;
+    }
+    // changed: the difference is more than -35 dB of the song (and not just a whisper of noise)
+    const bool changed = t.diff > t.ref * 3.16e-4 && t.diff > samples * 1.0e-8;
+
+    // the transitions on these bars
+    const bool upToDate = ! renderPending.load() && currentResult != nullptr && currentResult->source == model.music;
+    for (const auto& tr : getTransitions())
+    {
+        const auto a = (juce::int64) model.beatToSample (tr.zoneStart, sr);
+        const auto b = (juce::int64) model.beatToSample (juce::jmax (tr.endBeats(), tr.zoneEnd + 1.0), sr);
+        if (t.to <= a || t.from >= b) continue;
+        auto& list = followStatus.replay;
+        const bool listed = std::find (list.begin(), list.end(), tr.id) != list.end();
+        if (changed)
+        {
+            if (! listed) list.push_back (tr.id);
+            cleanHeard[tr.id] = 0;
+        }
+        else if (listed && upToDate)
+        {
+            auto& c = cleanHeard[tr.id];
+            c += juce::jmin (t.to, b) - juce::jmax (t.from, a);
+            if (c >= (juce::int64) (0.9 * (double) (b - a)))
+            {
+                list.erase (std::remove (list.begin(), list.end(), tr.id), list.end());
+                cleanHeard.erase (tr.id);
+            }
+        }
+    }
+    if (! changed) return;
+    MixPatch p;
+    p.start = t.from;
+    p.end = t.to;
+    p.audio.setSize (2, (int) n);
+    for (int ch = 0; ch < 2; ++ch)
+        p.audio.copyFrom (ch, 0, t.audio, ch, (int) (t.from - t.start), (int) n);
+    readyPatches.push_back (std::move (p));
+}
+
+void KoolaidProcessor::applyMixPatches()
+{
+    const auto old = model.music;
+    if (old == nullptr || readyPatches.empty()) { readyPatches.clear(); return; }
+    auto clip = std::make_shared<ClipData> (*old);   // (a copy: renders still playing keep the old one)
+    if (clip->lineage == 0) clip->lineage = newClipLineage();
+    clip->version = old->version + 1;
+    const juce::int64 len = clip->audio.getNumSamples();
+    juce::int64 lo = len, hi = 0;
+    for (const auto& p : readyPatches)
+    {
+        const auto a = juce::jlimit<juce::int64> (0, len, p.start), b = juce::jlimit<juce::int64> (a, len, p.end);
+        if (b <= a) continue;
+        for (int ch = 0; ch < clip->audio.getNumChannels(); ++ch)
+            clip->audio.copyFrom (ch, (int) a, p.audio, juce::jmin (ch, p.audio.getNumChannels() - 1), 0, (int) (b - a));
+        clip->patches.push_back ({ clip->version, a, b });
+        lo = juce::jmin (lo, a);
+        hi = juce::jmax (hi, b);
+        followStatus.barsUpdated += juce::jmax (1, (int) std::lround (model.sampleToBeat ((double) (b - a), clip->sampleRate) / model.beatsPerBar()));
+    }
+    readyPatches.clear();
+    if (hi <= lo) return;
+    if (clip->patches.size() > 256)
+        clip->patches.erase (clip->patches.begin(), clip->patches.end() - 256);
+
+    // the copy saved with the project (now at the session's sample rate)
+    auto src = std::make_shared<SourceAudio>();
+    src->name = musicSource != nullptr ? musicSource->name : clip->name;
+    src->sampleRate = clip->sampleRate;
+    src->audio.makeCopyOf (clip->audio);
+    musicSource = src;
+    model.music = clip;
+
+    const double sr = clip->sampleRate;
+    const double bpbN = model.beatsPerBar();
+    const int firstBar = model.clipStartBar + (int) std::floor (model.sampleToBeat ((double) lo, sr) / bpbN + 1.0e-6);
+    const int lastBar = model.clipStartBar + (int) std::floor ((model.sampleToBeat ((double) hi, sr) - 0.01) / bpbN);
+    followStatus.lastUpdate = lastBar <= firstBar ? "bar " + juce::String (firstBar)
+                                                  : "bars " + juce::String (firstBar) + "-" + juce::String (lastBar);
+    followStatus.lastUpdateMs = juce::Time::getMillisecondCounter();
+    followStatus.missed = false;
+    lastPatchMs = followStatus.lastUpdateMs;
+    km::diag::write ("#" + juce::String (instanceId) + " FOLLOW MIX: the mix changed, updated " + followStatus.lastUpdate);
+    modelChanged (false);   // (the edit state is unchanged: no undo step)
 }
 
 void KoolaidProcessor::requestRender()
@@ -904,6 +1174,7 @@ ClipPtr KoolaidProcessor::makeClip (const SourcePtr& src) const
     auto clip = std::make_shared<ClipData>();
     clip->name = src->name;
     clip->sampleRate = engineRate;
+    clip->lineage = newClipLineage();
     if (std::abs (src->sampleRate - engineRate) < 0.5)
     {
         clip->audio.makeCopyOf (src->audio);
@@ -1320,6 +1591,7 @@ void KoolaidProcessor::getStateInformation (juce::MemoryBlock& destData)
     t.setProperty ("activeTab", settings.activeTab, nullptr);
     t.setProperty ("snap", settings.snap, nullptr);
     t.setProperty ("rollStyle", settings.rollStyle, nullptr);
+    t.setProperty ("followMix", settings.followMix, nullptr);
     t.setProperty ("previewLevel", outputParam->get(), nullptr);
     t.setProperty ("syncPreview", syncParam->get(), nullptr);
     t.setProperty ("buildAmount", buildParam->get(), nullptr);
@@ -1482,6 +1754,7 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
     settings.activeTab = juce::jlimit (0, 4, (int) t.getProperty ("activeTab", 0));
     settings.snap = juce::jlimit (0, 2, (int) t.getProperty ("snap", 1));
     settings.rollStyle = juce::jlimit (0, rollStyleNames().size() - 1, (int) t.getProperty ("rollStyle", 0));
+    setFollowMix ((bool) t.getProperty ("followMix", false));
     *outputParam = (float) num ("previewLevel", 0.0, -24.0, 12.0);
     *syncParam = (bool) t.getProperty ("syncPreview", true);
     *buildParam = (float) num ("buildAmount", 100.0, 0.0, 100.0);

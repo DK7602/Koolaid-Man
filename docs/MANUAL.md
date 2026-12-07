@@ -34,7 +34,17 @@ Click the empty waveform display, or click the **1 DRAG IN AUDIO** banner and ch
 
 ## Capture from your track
 
-Click **CAPTURE** (the waveform icon at the top right of the display) so it glows pink, then press play in your DAW. Koolaid Man records the audio coming through the track, **starting exactly on the next bar line**, and stops when you stop. It trims the capture to whole bars, remembers which bar it started on, and picks up your project tempo automatically. Click CAPTURE again to cancel.
+Click **CAPTURE** (the waveform icon at the top right of the display) and choose **Capture Once**: the icon glows pink. Press play in your DAW. Koolaid Man records the audio coming through the track, **starting exactly on the next bar line**, and stops when you stop. It trims the capture to whole bars, remembers which bar it started on, and picks up your project tempo automatically. Choose **Disarm Capture** to cancel.
+
+## Follow My Mix (no re-exporting)
+
+Plan your transitions while you're still writing, then keep mixing, recording vocals and mastering without ever exporting again. Click **CAPTURE** and switch on **FOLLOW MY MIX** (the icon glows green). Every time Cubase plays the song, Koolaid Man listens to what comes into it and compares it bar by bar with its copy. Bars whose sound changed are updated, and only the transitions on those bars are rendered again, in the background. It's saved with your project.
+
+- **Set it up once:** load or capture the song once, put Koolaid Man **before** your mastering plugins (so it hears the mix, and the master processes the transitions too), and switch FOLLOW MY MIX on.
+- **"MIX CHANGED IN THE TRANSITION AT BAR 92 - PLAY IT ONCE MORE":** a transition plays the whole of its bars at once (a Double-Time bar, a reversed beat), but Koolaid Man only hears new audio as Cubase plays it. So the first time through after a change, that transition still used some of the old mix. It's re-rendered straight away, so play it once more and the message goes. On the TRANSITIONS tab its label turns orange (**PLAY AGAIN**) until then.
+- **Before the final Audio Mixdown**, check there's no PLAY AGAIN message. If one appears during the export itself (you changed something and exported straight away), export once more: the second export has the new mix everywhere.
+- **Muted or soloed?** Bars that come in silent where your song plays are left as they were, so muting the bus or soloing a track to check something never wipes your song. Other changes (a soloed instrument with sound) are taken in: switch FOLLOW MY MIX off while you solo things, or play those bars again afterwards.
+- **What it uses:** the recording is a simple copy on the audio thread; comparing and re-rendering run in the background, and only the transitions whose bars changed are rendered again.
 
 ## Where the audio sits in your project
 

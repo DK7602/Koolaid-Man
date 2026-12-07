@@ -50,6 +50,7 @@ struct SessionSettings
     int activeTab = 0;             // 0 music, 1 drums, 2 fx layer, 3 timeline, 4 transitions
     int snap = 1;                  // 0 bar, 1 beat, 2 sixteenth
     int rollStyle = 0;             // ROLL style: index into km::rollStyleNames() (0 = any)
+    bool followMix = false;        // FOLLOW MIX: keep the song up to date from what the DAW plays into it
 };
 
 class KoolaidProcessor : public juce::AudioProcessor,
@@ -185,6 +186,25 @@ public:
     std::pair<int, int> sectionsAround (double seamBeats) const;
     /** VARIATION: the same moves with fresh settings (locked moves stay as they are). */
     void varyTransition();
+
+    //========================================================================== FOLLOW MIX
+    /** FOLLOW MIX: while the DAW plays, Koolaid Man takes in the audio coming into it and keeps
+        its copy of the song up to date. Bars whose sound changed (you changed the mix, the vocals,
+        the master) are updated, and only the transitions on them are rendered again. */
+    void setFollowMix (bool on);
+    bool isFollowingMix() const { return settings.followMix; }
+    struct FollowStatus
+    {
+        /** Transitions whose bars changed while they played (you heard the old version): play
+            them once more (or export again, if it happened during an export). */
+        std::vector<int> replay;
+        int barsUpdated = 0;               // bars updated so far (this session)
+        juce::uint32 lastUpdateMs = 0;     // when bars were last updated
+        juce::String lastUpdate;           // e.g. "bars 40-44"
+        bool missed = false;               // some audio couldn't be taken in: play that part again
+        bool ignoredSilence = false;       // bars came in silent (muted / soloed?) and were left as they were
+    };
+    const FollowStatus& getFollowStatus() const { return followStatus; }
 
     /** SONG B (beat switch / next song): load it, and the edited transition switches into it.
         Its tempo is detected (you can change it); the key shift and loudness are up to you. */
@@ -331,6 +351,35 @@ private:
     km::TempoLearner tempoLearner;               // message thread
     void learnTempo();                           // timer
     bool applyHeardTempo (const km::TempoPass& hostPass);
+
+    // ---- FOLLOW MIX: the audio thread copies what comes in (with where it sits in the song) into
+    // a queue; the timer compares it bar by bar with the song and patches the bars that changed
+    struct TapeHead { juce::int64 pos = 0; int len = 0; };
+    static constexpr int tapeHeadCount = 2048;
+    static constexpr int tapeFrames = 1 << 21;   // ~43 s at 48 kHz
+    std::array<TapeHead, tapeHeadCount> tapeHeads;
+    juce::AbstractFifo tapeHeadFifo { tapeHeadCount };
+    juce::AbstractFifo tapeAudioFifo { tapeFrames };
+    juce::AudioBuffer<float> tapeAudio;          // allocated when FOLLOW MIX is first switched on
+    std::atomic<bool> followMixOn { false }, tapeLost { false };
+    void recordTape (const juce::AudioBuffer<float>&, const km::RenderResult&, double ppq) noexcept;   // audio thread
+    void takeInMix();                            // timer
+    struct BarTake
+    {
+        juce::int64 start = 0, end = 0, from = -1, to = -1;   // the bar, and the part of it heard
+        juce::AudioBuffer<float> audio;
+        double diff = 0.0, ref = 0.0, heard = 0.0;             // energies: heard - song, song, heard
+    };
+    std::map<int, BarTake> takes;
+    struct MixPatch { juce::int64 start = 0, end = 0; juce::AudioBuffer<float> audio; };
+    std::vector<MixPatch> readyPatches;
+    juce::AudioBuffer<float> tapeScratch;
+    juce::int64 tapeNext = -1;                   // where the next block should start (to spot jumps)
+    juce::uint32 lastPatchMs = 0;
+    FollowStatus followStatus;
+    std::map<int, juce::int64> cleanHeard;       // transition id -> samples heard unchanged since it changed
+    void evaluateTake (BarTake&);
+    void applyMixPatches();
 
     std::vector<EditState> undoStack, redoStack;
     EditState committed;

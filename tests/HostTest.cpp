@@ -635,6 +635,7 @@ public:
             FakePlayHead cph;
             q.setPlayHead (&cph);
             for (int pad = 0; pad < km::LiveEngine::numPads; ++pad) q.setLivePad (pad, true);
+            q.setFollowMix (true);   // (and FOLLOW MIX taking in every block)
             juce::AudioBuffer<float> b (2, 64);
             juce::MidiBuffer mb;
             const int blocks = (int) (96000.0 * 10.0 / 64.0);   // 10 seconds of audio
@@ -654,7 +655,87 @@ public:
             for (int pad = 0; pad < km::LiveEngine::numPads; ++pad) q.setLivePad (pad, false);
             q.setPlayHead (nullptr);
             check (synced, "...with the in-sync preview playing the drop");
-            check (load < 25.0, "audio-thread CPU, worst case (96 kHz, 64-sample blocks, all pads): " + juce::String (load, 1) + "% of one core");
+            check (load < 25.0, "audio-thread CPU, worst case (96 kHz, 64-sample blocks, all pads, FOLLOW MIX on): " + juce::String (load, 1) + "% of one core");
+            q.releaseResources();
+        }
+
+        // ---- FOLLOW MIX: Koolaid Man keeps its copy of the song up to date from what the DAW plays
+        {
+            KoolaidProcessor q;
+            q.setRateAndBufferSizeDetails (sr, 512);
+            q.prepareToPlay (sr, 512);
+            juce::String er;
+            q.loadAudioFile (wav, 0, er);
+            q.getModel().bpm = bpm;
+            q.getModel().tempoSync = false;
+            q.getModel().zoneStart = 20.0;   // one transition: bars 6-7
+            q.getModel().zoneEnd = 28.0;
+            q.modelChanged (false);
+            waitForRender (q);
+            q.setFollowMix (true);
+            FakePlayHead fph;
+            q.setPlayHead (&fph);
+            const auto original = q.getModel().music;
+            const auto lineage = original->lineage;
+            const double clipPpq = (q.getModel().clipStartBar - q.getModel().firstBar) * 4.0;
+            const double spbF = sr * 60.0 / bpm;
+            const int total = original->audio.getNumSamples();
+            juce::MidiBuffer mb;
+            // one pass through the whole song; 'gainAt' is the mix the DAW plays (bar by bar)
+            auto pass = [&] (std::function<float (double beat)> gainAt)
+            {
+                juce::AudioBuffer<float> b (2, 512);
+                for (int pos = 0; pos + 512 <= total; pos += 512)
+                {
+                    fph.set (clipPpq + pos / spbF, true, bpm);
+                    for (int ch = 0; ch < 2; ++ch)
+                        for (int i = 0; i < 512; ++i)
+                            b.setSample (ch, i, original->audio.getSample (ch, pos + i) * gainAt ((pos + i) / spbF));
+                    q.processBlock (b, mb);
+                    if ((pos / 512) % 40 == 0) pump (5);
+                }
+                fph.set (clipPpq + total / spbF, false, bpm);
+                q.processBlock (b, mb);
+                pump (300);
+                waitForRender (q);
+            };
+            auto gainOf = [&] (double beat) { const auto& a = q.getModel().music->audio; const int i = (int) (beat * spbF) + 100;
+                                              return a.getSample (0, i) / (original->audio.getSample (0, i) == 0.0f ? 1.0f : original->audio.getSample (0, i)); };
+
+            pass ([] (double) { return 1.0f; });   // the same mix: nothing to do
+            check (q.getModel().music == original && q.getFollowStatus().replay.empty(), "FOLLOW MIX: the same mix again changes nothing");
+
+            pass ([] (double beat) { return beat >= 4.0 && beat < 8.0 ? 0.5f : 1.0f; });   // bar 2 turned down 6 dB
+            const auto m1 = q.getModel().music;
+            check (m1 != original && m1->lineage == lineage && std::abs (gainOf (5.0) - 0.5f) < 1.0e-4f && std::abs (gainOf (12.0) - 1.0f) < 1.0e-6f
+                       && std::abs (gainOf (2.0) - 1.0f) < 1.0e-6f,
+                   "FOLLOW MIX: the bar whose mix changed is updated, the rest stays (" + q.getFollowStatus().lastUpdate + ")");
+            check (q.getFollowStatus().replay.empty(), "...and no transition needs another play (none was on that bar)");
+
+            pass ([] (double beat) { return (beat >= 4.0 && beat < 8.0) || (beat >= 22.0 && beat < 26.0) ? 0.5f : 1.0f; });   // now in the transition
+            const auto& replay = q.getFollowStatus().replay;
+            check (replay.size() == 1 && replay[0] == q.getActiveTransitionId() && std::abs (gainOf (23.0) - 0.5f) < 1.0e-4f,
+                   "FOLLOW MIX: the mix changed inside a transition: updated, and it asks for one more play");
+            auto r = q.getResult();
+            check (r != nullptr && r->source == q.getModel().music, "...the transition is rendered again from the new mix");
+            pass ([] (double beat) { return (beat >= 4.0 && beat < 8.0) || (beat >= 22.0 && beat < 26.0) ? 0.5f : 1.0f; });
+            check (q.getFollowStatus().replay.empty(), "...played once more: up to date");
+
+            const auto before = q.getModel().music;
+            pass ([] (double beat) { return beat >= 8.0 && beat < 12.0 ? 0.0f : ((beat >= 4.0 && beat < 8.0) || (beat >= 22.0 && beat < 26.0) ? 0.5f : 1.0f); });
+            check (q.getModel().music == before && q.getFollowStatus().ignoredSilence,
+                   "FOLLOW MIX: a bar that comes in silent (muted / soloed) is left as it was");
+
+            juce::MemoryBlock st;
+            q.getStateInformation (st);
+            KoolaidProcessor q2;
+            q2.setRateAndBufferSizeDetails (sr, 512);
+            q2.prepareToPlay (sr, 512);
+            q2.setStateInformation (st.getData(), (int) st.getSize());
+            const auto& a2 = q2.getModel().music;
+            check (q2.isFollowingMix() && a2 != nullptr && std::abs (a2->audio.getSample (0, (int) (23.0 * spbF) + 100) - before->audio.getSample (0, (int) (23.0 * spbF) + 100)) < 1.0e-4f,
+                   "FOLLOW MIX and the updated song are saved with the project");
+            q.setPlayHead (nullptr);
             q.releaseResources();
         }
 

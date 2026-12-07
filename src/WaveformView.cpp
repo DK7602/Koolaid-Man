@@ -446,6 +446,33 @@ void WaveformView::paint (juce::Graphics& g)
     if (proc.isCapturing())          { status = "REC  -  capturing your session"; statusCol = (blink / 8) % 2 ? col::hotPink : col::text; }
     else if (proc.isCaptureArmed())  { status = "CAPTURE ARMED  -  press play in your DAW"; statusCol = (blink / 8) % 2 ? col::hotPink : col::text; }
     else if (message.isNotEmpty())   { status = message; }
+    else if (proc.isFollowingMix() && proc.hasMusic())
+    {
+        // FOLLOW MIX: what needs a listen, or what was just updated
+        const auto& fs = proc.getFollowStatus();
+        const auto now = juce::Time::getMillisecondCounter();
+        if (! fs.replay.empty())
+        {
+            juce::String bars;
+            int shown = 0;
+            for (const auto& t : proc.getTransitions())
+                if (std::find (fs.replay.begin(), fs.replay.end(), t.id) != fs.replay.end() && shown++ < 3)
+                    bars << (bars.isEmpty() ? "" : ", ") << juce::String (m.clipStartBar + (int) std::floor (t.zoneEnd / m.beatsPerBar() + 1.0e-6));
+            status = "MIX CHANGED IN THE TRANSITION" + juce::String (fs.replay.size() > 1 ? "S AT BARS " : " AT BAR ") + bars
+                   + (fs.replay.size() > 3 ? "..." : "") + "  -  PLAY " + (fs.replay.size() > 1 ? "THEM" : "IT") + " ONCE MORE";
+            statusCol = juce::Colour (0xffffb020);
+        }
+        else if (fs.missed)
+        {
+            status = "FOLLOW MIX MISSED SOME AUDIO  -  PLAY THAT PART AGAIN";
+            statusCol = juce::Colour (0xffffb020);
+        }
+        else if (fs.lastUpdateMs != 0 && now - fs.lastUpdateMs < 4000)
+        {
+            status = "FOLLOW MIX: UPDATED " + fs.lastUpdate.toUpperCase();
+            statusCol = col::lime;
+        }
+    }
     else if (tab == 1 && m.drums == nullptr) { status = "AUDIO 2: drop a drum / 808 stem here to steer the detection (optional)"; statusCol = col::textDim; }
     if (status.isNotEmpty())
     {
