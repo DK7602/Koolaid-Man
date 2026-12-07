@@ -312,9 +312,10 @@ KoolaidEditor::KoolaidEditor (KoolaidProcessor& p) : AudioProcessorEditor (p), p
     tab1.setTooltip ("AUDIO 1: your two-track (the bars before the drop)");
     tab2.setTooltip ("AUDIO 2: optional drum / 808 stem used to find the snare, 808 and hats");
     tab3.setTooltip ("FX LAYER: the sounds the moves add (fills, 808s, hats, reverb)");
-    zoomIn.onClick = [this] { waveform.zoomBy (0.66); };
-    zoomOut.onClick = [this] { waveform.zoomBy (1.5); };
-    zoomFit.onClick = [this] { waveform.zoomFit(); };
+    // (on the TRANSITIONS tab they zoom the song there)
+    zoomIn.onClick = [this] { if (transitionView.isVisible()) transitionView.zoomBy (0.66); else waveform.zoomBy (0.66); };
+    zoomOut.onClick = [this] { if (transitionView.isVisible()) transitionView.zoomBy (1.5); else waveform.zoomBy (1.5); };
+    zoomFit.onClick = [this] { if (transitionView.isVisible()) transitionView.zoomFit(); else waveform.zoomFit(); };
     zoomIn.setTooltip ("Zoom in (or ctrl + mouse wheel)");
     zoomOut.setTooltip ("Zoom out");
     zoomFit.setTooltip ("Zoom to fit");
@@ -582,8 +583,8 @@ void KoolaidEditor::timerCallback()
 {
     waveform.tick();
 
-    if (transitionView.isVisible() && (proc.isPlaying() || proc.isSyncPlayheadActive()))
-        transitionView.repaint();
+    if (transitionView.isVisible())
+        transitionView.tick();   // (the playhead, and following it while zoomed in)
     if (proc.getResultVersion() != lastResultVersion)
     {
         lastResultVersion = proc.getResultVersion();

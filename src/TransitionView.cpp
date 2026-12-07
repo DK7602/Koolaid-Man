@@ -82,16 +82,100 @@ double TransitionView::totalBeats() const
     return juce::jmax (1.0, t);
 }
 
+double TransitionView::shownLen() const
+{
+    const double total = totalBeats();
+    return viewLen > 0.0 ? juce::jmin (viewLen, total) : total;
+}
+
+double TransitionView::shownStart() const
+{
+    return viewLen > 0.0 ? juce::jlimit (0.0, juce::jmax (0.0, totalBeats() - shownLen()), viewStart) : 0.0;
+}
+
+void TransitionView::clampView()
+{
+    const double total = totalBeats();
+    if (viewLen <= 0.0) return;
+    const double minLen = juce::jmin (total, proc.getModel().beatsPerBar());   // at most: one bar across
+    viewLen = juce::jlimit (minLen, total, viewLen);
+    if (viewLen >= total - 1.0e-6) { viewLen = 0.0; viewStart = 0.0; return; }   // (all of it: fitted)
+    viewStart = juce::jlimit (0.0, total - viewLen, viewStart);
+}
+
+void TransitionView::zoomBy (double factor, double anchorBeat)
+{
+    const double len = shownLen(), start = shownStart();
+    if (anchorBeat < 0.0) anchorBeat = start + 0.5 * len;
+    const double rel = (anchorBeat - start) / juce::jmax (1.0e-9, len);   // the anchor stays where it is on screen
+    viewLen = len * factor;
+    viewStart = anchorBeat - rel * viewLen;
+    clampView();
+    repaint();
+}
+
+void TransitionView::zoomFit()
+{
+    viewLen = 0.0;
+    viewStart = 0.0;
+    repaint();
+}
+
+void TransitionView::frame (double fromBeat, double toBeat)
+{
+    const double bpb = proc.getModel().beatsPerBar();
+    const double a = juce::jmax (0.0, fromBeat - bpb), b = toBeat + bpb;
+    viewStart = a;
+    viewLen = juce::jmax (bpb, b - a);
+    clampView();
+    repaint();
+}
+
+void TransitionView::ensureVisible (double fromBeat, double toBeat)
+{
+    if (! isZoomed()) return;
+    const double start = shownStart(), len = shownLen();
+    if (fromBeat >= start && toBeat <= start + len) return;
+    if (toBeat - fromBeat > len) { frame (fromBeat, toBeat); return; }
+    viewStart = 0.5 * (fromBeat + toBeat) - 0.5 * len;   // centre it, same zoom
+    clampView();
+    repaint();
+}
+
+void TransitionView::tick()
+{
+    // while zoomed in, the view follows the playhead: a page on when it runs off the right
+    // (unless you've scrolled away from it), and to it when playing starts somewhere unseen
+    const auto r = proc.getResult();
+    const bool playing = r != nullptr && r->samplesPerBeat > 0 && (proc.isPlaying() || proc.isSyncPlayheadActive());
+    if (playing)
+    {
+        const double beat = r->beatOf ((double) proc.getPlayheadSample());
+        const double start = shownStart(), len = shownLen();
+        const bool shown = beat >= start && beat < start + len;
+        if (isZoomed() && ! shown && (! wasPlaying || (playheadWasShown && beat >= start + len)))
+        {
+            viewStart = ! wasPlaying ? beat - 0.25 * len : beat - 0.02 * len;
+            clampView();
+        }
+        playheadWasShown = beat >= shownStart() && beat < shownStart() + shownLen();
+        repaint();
+    }
+    else if (wasPlaying)
+        repaint();   // (take the playhead away)
+    wasPlaying = playing;
+}
+
 float TransitionView::beatToX (double beat) const
 {
     const auto a = songArea();
-    return a.getX() + (float) (beat / totalBeats()) * a.getWidth();
+    return a.getX() + (float) ((beat - shownStart()) / shownLen()) * a.getWidth();
 }
 
 double TransitionView::xToBeat (float x) const
 {
     const auto a = songArea();
-    return (double) (x - a.getX()) / juce::jmax (1.0f, a.getWidth()) * totalBeats();
+    return shownStart() + (double) (x - a.getX()) / juce::jmax (1.0f, a.getWidth()) * shownLen();
 }
 
 double TransitionView::snap (double beat) const
@@ -119,19 +203,22 @@ void TransitionView::rebuildPeaks()
         peaksFor = nullptr;
         return;
     }
-    if (peaksFor == r.get() && peaksVersion == r->version && peaksWidth == w)
+    const double start = shownStart(), len = shownLen();
+    if (peaksFor == r.get() && peaksVersion == r->version && peaksWidth == w && peaksStart == start && peaksLen == len)
         return;
     peaksFor = r.get();
     peaksVersion = r->version;
     peaksWidth = w;
+    peaksStart = start;
+    peaksLen = len;
     peakLo.assign ((size_t) w, 0.0f);
     peakHi.assign ((size_t) w, 0.0f);
-    const double beatsPerCol = totalBeats() / juce::jmax (1, w);
+    const double beatsPerCol = len / juce::jmax (1, w);
     const int stride = juce::jmax (1, (int) (beatsPerCol * r->samplesPerBeat / 256.0));   // enough points per column for the shape
     for (int col = 0; col < w; ++col)
     {
         // (columns are beats: they follow the song's tempo changes)
-        const auto a = (juce::int64) r->sampleOf (col * beatsPerCol), b = juce::jmin (r->length, (juce::int64) r->sampleOf ((col + 1) * beatsPerCol));
+        const auto a = (juce::int64) r->sampleOf (start + col * beatsPerCol), b = juce::jmin (r->length, (juce::int64) r->sampleOf (start + (col + 1) * beatsPerCol));
         float lo = 0.0f, hi = 0.0f;
         for (auto i = a; i < b; i += stride)
         {
@@ -176,19 +263,41 @@ void TransitionView::paint (juce::Graphics& g)
     const double total = totalBeats();
     const auto song = songArea();
     const auto strip = stripArea();
+    const double vStart = shownStart(), vLen = shownLen(), vEnd = vStart + vLen;
+    // (zoomed in, nothing spills past the song's edges)
+    g.reduceClipRegion (juce::Rectangle<float> (song.getX() - 1.0f, bg.getY(), song.getWidth() + 2.0f, bg.getHeight()).toNearestInt());
 
-    // bar grid and numbers
+    // bar grid and numbers; zoomed in, the beats (and 16ths) too
     {
-        const double pxPerBar = song.getWidth() / total * bpb;
+        const double pxPerBeat = song.getWidth() / vLen, pxPerBar = pxPerBeat * bpb;
+        const double unit = 4.0 / juce::jmax (1, m.tsDen);   // one beat of the time signature
+        const double pxPerUnit = pxPerBeat * unit;
+        if (pxPerUnit > 12.0)
+        {
+            const double step = pxPerUnit > 110.0 ? 0.25 : unit;
+            for (auto k = (juce::int64) std::floor (vStart / step); k * step <= vEnd + 1.0e-6; ++k)
+            {
+                const double beat = (double) k * step;
+                const double inBar = std::fmod (beat, bpb);
+                if (inBar < 1.0e-6 || bpb - inBar < 1.0e-6) continue;   // (a bar line)
+                const bool onBeat = std::abs (std::fmod (beat, unit)) < 1.0e-6;
+                const float x = beatToX (beat);
+                g.setColour (col::gridLine.withAlpha (onBeat ? 0.55f : 0.25f));
+                g.fillRect (x, songTop, 1.0f, songBottom - songTop);
+                if (onBeat && pxPerUnit > 44.0)
+                    drawShadowText (g, km::formatBarPosition (beat, m, false), { x + 2.0f, 7.0f, 52.0f, 14.0f }, sk.semibold (12.0f),
+                                    juce::Justification::centredLeft, col::textDim.withAlpha (0.8f));
+            }
+        }
         const int every = pxPerBar > 46 ? 1 : (pxPerBar > 22 ? 2 : (pxPerBar > 11 ? 4 : (pxPerBar > 5 ? 8 : 16)));
-        for (int bar = 0; bar * bpb <= total + 1.0e-6; ++bar)
+        for (int bar = juce::jmax (0, (int) std::floor (vStart / bpb)); bar * bpb <= juce::jmin (total, vEnd) + 1.0e-6; ++bar)
         {
             const float x = beatToX (bar * bpb);
             g.setColour (col::gridLine);
             g.fillRect (x, songTop, 1.0f, songBottom - songTop);
             if (bar % every == 0)
                 drawShadowText (g, juce::String (m.clipStartBar + bar), { x + 2.0f, 6.0f, 40.0f, 16.0f }, sk.bold (14.0f),
-                                juce::Justification::centredLeft, col::textDim);
+                                juce::Justification::centredLeft, col::text);
         }
     }
 
@@ -196,6 +305,7 @@ void TransitionView::paint (juce::Graphics& g)
     for (int i = 0; i < (int) sections.size(); ++i)
     {
         const auto& s = sections[(size_t) i];
+        if (s.end < vStart || s.start > vEnd) continue;   // (off screen)
         const float x0 = beatToX (s.start), x1 = beatToX (s.end);
         juce::Rectangle<float> r (x0 + 1.0f, strip.getY(), juce::jmax (2.0f, x1 - x0 - 2.0f), strip.getHeight());
         const bool hot = (hover.kind == Hit::section && hover.index == i);
@@ -206,10 +316,11 @@ void TransitionView::paint (juce::Graphics& g)
         g.drawRoundedRectangle (r.reduced (0.5f), 4.0f, 1.0f);
         const juce::String name = (proc.areSectionsManual() && sections.size() == 1) ? juce::String() : km::sectionLabelNames()[(int) s.label];
         const auto f = sk.bold (14.5f);
-        if (r.getWidth() > juce::GlyphArrangement::getStringWidth (f, name) + 8.0f)
-            drawShadowText (g, name, r, f, juce::Justification::centred, juce::Colours::white, juce::Colour (0x8c000000));
-        else if (r.getWidth() > 14.0f)
-            drawShadowText (g, name.substring (0, 1), r, f, juce::Justification::centred, juce::Colours::white, juce::Colour (0x8c000000));
+        const auto vis = r.getIntersection (strip);   // (zoomed in: the name sits in the part you can see)
+        if (vis.getWidth() > juce::GlyphArrangement::getStringWidth (f, name) + 8.0f)
+            drawShadowText (g, name, vis, f, juce::Justification::centred, juce::Colours::white, juce::Colour (0x8c000000));
+        else if (vis.getWidth() > 14.0f)
+            drawShadowText (g, name.substring (0, 1), vis, f, juce::Justification::centred, juce::Colours::white, juce::Colour (0x8c000000));
     }
     if (proc.areSectionsManual() && sections.size() == 1)
         drawShadowText (g, "MANUAL MAP: CLICK THE STRIP TO SPLIT IT INTO PARTS, THEN NAME THEM", strip, sk.bold (14.0f),
@@ -252,6 +363,7 @@ void TransitionView::paint (juce::Graphics& g)
     // transitions
     for (auto& t : transitions)
     {
+        if (t.endBeats() < vStart || t.zoneStart > vEnd) continue;   // (off screen)
         const bool active = t.id == m.transitionId;
         const bool hot = hover.kind == Hit::transition && hover.index == t.id;
         const float x0 = beatToX (t.zoneStart), x1 = beatToX (t.zoneEnd), x2 = beatToX (t.endBeats());
@@ -315,7 +427,8 @@ void TransitionView::paint (juce::Graphics& g)
         for (auto& t : transitions)
             if (t.id == m.songB.atTransition)
             {
-                const float x = beatToX (t.zoneEnd);
+                if (t.zoneEnd > vEnd) break;
+                const float x = juce::jmax (song.getX(), beatToX (t.zoneEnd));
                 const juce::Rectangle<float> rb (x, songTop, song.getRight() - x, songBottom - songTop);
                 g.setColour (col::lime.withAlpha (0.10f));
                 g.fillRect (rb);
@@ -336,16 +449,61 @@ void TransitionView::paint (juce::Graphics& g)
             }
 
     // playhead (in sync, or the local preview)
+    double playBeat = -1.0;
     {
         const auto r = proc.getResult();
         if (r != nullptr && r->samplesPerBeat > 0 && (proc.isPlaying() || proc.isSyncPlayheadActive()))
         {
-            const float x = beatToX (r->beatOf ((double) proc.getPlayheadSample()));
+            playBeat = r->beatOf ((double) proc.getPlayheadSample());
+            const float x = beatToX (playBeat);
             g.setColour (proc.isSyncPlayheadActive() ? col::yellow : juce::Colours::white);
             g.fillRect (x - 0.75f, stripTop, 1.5f, songBottom - stripTop);
         }
     }
+    // where the mouse is
+    if (hoverBeat >= 0.0 && drag.kind != Hit::ruler)
+    {
+        g.setColour (juce::Colours::white.withAlpha (0.35f));
+        g.fillRect (beatToX (hoverBeat) - 0.5f, songTop, 1.0f, songBottom - songTop);
+    }
     g.restoreState();
+
+    // zoomed in: where the view sits in the song
+    if (isZoomed())
+    {
+        const juce::Rectangle<float> track (song.getX(), songBottom + 1.5f, song.getWidth(), 3.0f);
+        g.setColour (col::lavender.withAlpha (0.18f));
+        g.fillRoundedRectangle (track, 1.5f);
+        const float tx = track.getX() + (float) (vStart / total) * track.getWidth();
+        const float tw = juce::jmax (12.0f, (float) (vLen / total) * track.getWidth());
+        g.setColour (col::lavender.withAlpha (0.8f));
+        g.fillRoundedRectangle ({ juce::jmin (tx, track.getRight() - tw), track.getY(), tw, track.getHeight() }, 1.5f);
+    }
+
+    // readout (top right): where the playhead is, and where the mouse is
+    {
+        float right = song.getRight();
+        auto chip = [&] (const juce::String& text, juce::Colour c)
+        {
+            const auto f = sk.bold (14.0f);
+            const float w = juce::GlyphArrangement::getStringWidth (f, text) + 18.0f;
+            const juce::Rectangle<float> r (right - w, 5.0f, w, 18.0f);
+            g.setColour (juce::Colour (0xff0b0a10).withAlpha (0.88f));
+            g.fillRoundedRectangle (r, 9.0f);
+            g.setColour (c.withAlpha (0.8f));
+            g.drawRoundedRectangle (r.reduced (0.5f), 9.0f, 1.0f);
+            g.setFont (f);
+            g.setColour (c);
+            g.drawText (text, r, juce::Justification::centred);
+            right = r.getX() - 6.0f;
+        };
+        if (playBeat >= 0.0)
+            chip ("PLAYING " + km::formatBarPosition (playBeat, m, true), proc.isSyncPlayheadActive() ? col::yellow : juce::Colours::white);
+        if (hoverBeat >= 0.0)
+            chip ("MOUSE " + km::formatBarPosition (hoverBeat, m, true), juce::Colour (0xfff7f3ff));
+        if (isZoomed())
+            chip (juce::String (vLen / bpb, vLen / bpb < 10.0 ? 1 : 0) + " BARS SHOWN", col::lavender);
+    }
 
     // control bar
     auto pill = [&] (Control c, const juce::String& text, bool enabled, bool accent)
@@ -422,6 +580,11 @@ TransitionView::Hit TransitionView::hitTest (juce::Point<float> p) const
         for (int i = 0; i < (int) sections.size(); ++i)
             if (p.x >= beatToX (sections[(size_t) i].start) && p.x < beatToX (sections[(size_t) i].end)) { h.kind = Hit::section; h.index = i; return h; }
     }
+    if (p.y >= 4.0f && p.y < stripTop - 1.0f && p.x >= songArea().getX() && p.x <= songArea().getRight())
+    {
+        h.kind = Hit::ruler;
+        return h;
+    }
     if (songArea().contains (p))
     {
         for (auto& t : transitions)
@@ -435,6 +598,13 @@ void TransitionView::mouseMove (const juce::MouseEvent& e)
 {
     const auto h = hitTest (e.position);
     if (h.kind != hover.kind || h.index != hover.index) { hover = h; repaint(); }
+    {
+        const auto song = songArea();
+        const bool over = proc.hasMusic() && e.position.x >= song.getX() && e.position.x <= song.getRight()
+                          && e.position.y >= stripTop - 2.0f && e.position.y <= songBottom + 4.0f;
+        const double b = over ? juce::jmax (0.0, xToBeat (e.position.x)) : -1.0;
+        if (b != hoverBeat) { hoverBeat = b; repaint(); }
+    }
     switch (h.kind)
     {
         case Hit::outStart: case Hit::seam: case Hit::inEnd: case Hit::sectionLine:
@@ -443,6 +613,7 @@ void TransitionView::mouseMove (const juce::MouseEvent& e)
         case Hit::control: case Hit::section: case Hit::transition: case Hit::empty:
             setMouseCursor (juce::MouseCursor::PointingHandCursor);
             break;
+        case Hit::ruler: setMouseCursor (isZoomed() ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor); break;
         case Hit::none: setMouseCursor (juce::MouseCursor::NormalCursor); break;
     }
     juce::String tip;
@@ -450,12 +621,13 @@ void TransitionView::mouseMove (const juce::MouseEvent& e)
     {
         case Hit::sectionLine: tip = "Click: put a transition on this line. Drag: move the line."; break;
         case Hit::section:     tip = "Click: rename this part, or split it"; break;
-        case Hit::transition:  tip = h.index == proc.getModel().transitionId ? "The transition you're editing (its moves are in the stack below)"
-                                                                            : "Click to edit this transition"; break;
+        case Hit::transition:  tip = h.index == proc.getModel().transitionId ? "The transition you're editing (its moves are in the stack below). Double-click: zoom to it"
+                                                                            : "Click to edit this transition. Double-click: zoom to it"; break;
         case Hit::outStart:    tip = "Drag: where the OUT part starts (the end of the old section)"; break;
         case Hit::seam:        tip = "Drag: move the whole transition (the seam is where the new section starts)"; break;
         case Hit::inEnd:       tip = "Drag: how far the IN part reaches into the new section"; break;
-        case Hit::empty:       tip = "Click to put a transition here"; break;
+        case Hit::empty:       tip = "Click to put a transition here. Ctrl + mouse wheel: zoom in / out"; break;
+        case Hit::ruler:       tip = isZoomed() ? "Drag: scroll. Double-click: show the whole song" : "Ctrl + mouse wheel (or + at the top): zoom in. Double-click: zoom to the transition you're editing"; break;
         case Hit::control:
         {
             static const char* tips[numControls] = { "Add a transition: on the section lines, or wherever you click on the song",
@@ -478,7 +650,49 @@ void TransitionView::mouseMove (const juce::MouseEvent& e)
 void TransitionView::mouseExit (const juce::MouseEvent&)
 {
     hover = {};
+    hoverBeat = -1.0;
     repaint();
+}
+
+void TransitionView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    if (! proc.hasMusic()) return;
+    const auto song = songArea();
+    const double anchor = e.position.x >= song.getX() && e.position.x <= song.getRight() ? xToBeat (e.position.x) : -1.0;
+    if (e.mods.isCommandDown() || e.mods.isCtrlDown())
+    {
+        if (std::abs (w.deltaY) > 0.0f) zoomBy (w.deltaY > 0 ? 0.8 : 1.25, anchor);
+        return;
+    }
+    if (! isZoomed()) return;
+    const float d = std::abs (w.deltaX) > std::abs (w.deltaY) ? w.deltaX : w.deltaY;
+    viewStart = shownStart() - d * shownLen() * 0.5;
+    clampView();
+    repaint();
+}
+
+void TransitionView::mouseMagnify (const juce::MouseEvent& e, float scaleFactor)
+{
+    if (! proc.hasMusic() || scaleFactor <= 0.0f) return;
+    zoomBy (1.0 / scaleFactor, xToBeat (e.position.x));
+}
+
+void TransitionView::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    const auto h = hitTest (e.position);
+    const auto& m = proc.getModel();
+    if (h.kind == Hit::ruler)
+    {
+        if (isZoomed()) zoomFit();
+        else frame (m.zoneStart, m.zoneEnd + m.inBeats);
+        return;
+    }
+    if (h.kind == Hit::transition || h.kind == Hit::outStart || h.kind == Hit::seam || h.kind == Hit::inEnd)
+    {
+        const int id = h.kind == Hit::transition ? h.index : m.transitionId;
+        for (auto& t : transitions)
+            if (t.id == id) frame (t.zoneStart, t.endBeats());
+    }
 }
 
 void TransitionView::mouseDown (const juce::MouseEvent& e)
@@ -486,6 +700,7 @@ void TransitionView::mouseDown (const juce::MouseEvent& e)
     drag = hitTest (e.position);
     dragged = false;
     dragOrigin = xToBeat (e.position.x);
+    panOrigin = shownStart();
     if (drag.kind == Hit::control) { clickControl ((Control) drag.index); drag = {}; }
 }
 
@@ -493,6 +708,14 @@ void TransitionView::mouseDrag (const juce::MouseEvent& e)
 {
     if (drag.kind == Hit::none || e.getDistanceFromDragStart() < 3) return;
     dragged = true;
+    if (drag.kind == Hit::ruler)
+    {
+        if (! isZoomed()) return;
+        viewStart = panOrigin - (double) (e.position.x - e.mouseDownPosition.x) / juce::jmax (1.0f, songArea().getWidth()) * shownLen();
+        clampView();
+        repaint();
+        return;
+    }
     auto& m = proc.getModel();
     const double beat = snap (xToBeat (e.position.x));
     switch (drag.kind)
@@ -562,6 +785,10 @@ void TransitionView::mouseUp (const juce::MouseEvent& e)
 void TransitionView::songChanged()
 {
     refresh();
+    {
+        const auto& m = proc.getModel();   // zoomed in: keep the transition you're editing in view
+        ensureVisible (m.zoneStart, m.zoneEnd + m.inBeats);
+    }
     if (onSongChanged) onSongChanged();
 }
 

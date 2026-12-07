@@ -302,6 +302,12 @@ Click **TRANSITIONS** next to TIMELINE. You see the whole song:
   - **AUTO MAP or MANUAL** (the SECTIONS button): AUTO MAP finds the parts for you. MANUAL is for drawing them yourself: it starts as one part (or as a copy of the auto map), and you **click the strip > Split** to add a line, then name each part. Your choice is saved with the project.
   - *Put a transition on every line* does them all at once. *Undo my changes* takes the map back to the audio's (or, in MANUAL, back to one part).
 - **The song**, with every transition on it. **Click** one to edit it: its moves fill the moves stack and the cards, exactly like a drop. On the one you're editing, **drag** the handles under it: the pink one moves where OUT starts, the white one moves the whole transition, the cyan one sets how far IN reaches. Click an empty spot to put a transition there.
+- **Zoom in** to work on transitions close together:
+  - **Ctrl + mouse wheel** zooms around the mouse (pinch on a trackpad), or use the **+ / - / fit** buttons at the top right.
+  - **Double-click a transition** to zoom straight to it. Double-click the bar numbers to see the whole song again.
+  - Zoomed in, the **mouse wheel** or **dragging the bar numbers** scrolls. A thin bar under the song shows where you are in it. Beats get numbered (117.2, 117.3...), and the 16ths show when you zoom in further.
+  - While the song plays, the view **follows the playhead**. Scroll away and it stays put until you come back.
+- **Where am I?** The readout at the top right says where the playhead is (**PLAYING 117.2.3**, bar.beat.16th) and where the mouse is (**MOUSE 117.1.1**). When you're zoomed in, it also says how many bars are on screen.
 - **The control bar**:
   - **+ ADD TRANSITION**: on a section line, on every line, or click the song.
   - **< / >**: step through the transitions.

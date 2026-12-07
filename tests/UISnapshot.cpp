@@ -152,6 +152,15 @@ public:
                 editor.showTab (4);
                 editor.refreshForSnapshot();
             }
+            if (args.contains ("transzoom"))
+            {
+                // the TRANSITIONS tab zoomed in on the drop: beats numbered, the scroll bar shows
+                proc->addTransition (8.0, km::TransitionKind::Down);
+                editor.showTab (4);
+                editor.refreshForSnapshot();
+                const auto& m = proc->getModel();
+                editor.transitionViewForSnapshot().frame (m.zoneStart, m.zoneEnd + m.inBeats);
+            }
             if (args.contains ("page4"))
             {
                 auto& mv = proc->getModel().moves;

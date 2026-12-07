@@ -1932,6 +1932,27 @@ public:
             skin::Skin::get().setTheme (skin::Theme::dark);
             auto td = ed->snapshot (0.5f);
             check (tl.isValid() && td.isValid() && p.getSettings().activeTab == 4, "TRANSITIONS tab painted (light and dark)");
+
+            // ZOOM on the TRANSITIONS tab: frame a transition, zoom in and out, back to the whole song
+            {
+                auto& tv = ed->transitionViewForSnapshot();
+                const auto& m = p.getModel();
+                const bool fitted0 = ! tv.isZoomed();
+                tv.zoomBy (0.5, m.zoneEnd);   // (this editor's clip is short: zoom in on the drop)
+                const bool framed = tv.isZoomed();
+                auto zd = ed->snapshot (0.5f);
+                skin::Skin::get().setTheme (skin::Theme::light);
+                auto zl = ed->snapshot (0.5f);
+                skin::Skin::get().setTheme (skin::Theme::dark);
+                for (int i = 0; i < 40; ++i) tv.zoomBy (0.5);   // (stops at one bar across)
+                auto deep = ed->snapshot (0.5f);
+                tv.zoomBy (1000.0);                             // all the way out: the whole song again
+                const bool backOut = ! tv.isZoomed();
+                tv.zoomBy (0.5);
+                tv.zoomFit();
+                check (fitted0 && framed && zd.isValid() && zl.isValid() && deep.isValid() && backOut && ! tv.isZoomed(),
+                       "TRANSITIONS tab zooms in (around the drop, down to one bar) and back out to the whole song");
+            }
             ed->showTab (0);
             skin::Skin::get().setTheme (before);
             ed.reset();

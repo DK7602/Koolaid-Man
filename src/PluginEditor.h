@@ -32,6 +32,7 @@ public:
     void scrollManualForSnapshot (int section) { manual.scrollToSection (section); }
     void showCardPage (int p) { if (cards) cards->setPage (p); }
     void refreshForSnapshot() { refreshAll(); }
+    TransitionView& transitionViewForSnapshot() { return transitionView; }
     void showPatternEditorForSnapshot()
     {
         for (auto& m : proc.getModel().moves)
