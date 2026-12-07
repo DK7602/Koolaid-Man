@@ -484,5 +484,8 @@ struct DropModel
 
 juce::String formatBarPosition (double beatsFromClipStart, const DropModel&, bool withSixteenths = true);
 juce::String formatLength (double beats, double beatsPerBar);
+/** Reads a position typed the way formatBarPosition shows it - "139", "139.3" or "139.3.2"
+    (spaces or colons work too) - as beats from the clip's start. False if it isn't one. */
+bool parseBarPosition (const juce::String& text, const DropModel&, double& beatsFromClipStart);
 
 } // namespace km

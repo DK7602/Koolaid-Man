@@ -144,7 +144,7 @@ KoolaidEditor::KoolaidEditor (KoolaidProcessor& p) : AudioProcessorEditor (p), p
              &step1, &step2, &step3, &step4, &presetPrev, &presetNext, &presetName, &saveBtn, &saveAsBtn, &browseBtn,
              &tempoBox, &syncBtn, &timeSigBox, &gearBtn, &tab1, &tab2, &tab3, &timelineTab, &transitionsTab, &barsEraser, &abA, &abB, &abCopy,
              &undoBtn, &redoBtn, &barsBox, &zoomIn, &zoomOut, &zoomFit,
-             &captureBtn, &waveform, &transitionView, &playBtn, &stopBtn, &loopBtn, &prevBtn, &nextBtn, &playbackBox, &lengthBox, &dropAtBox,
+             &captureBtn, &waveform, &transitionView, &playBtn, &stopBtn, &loopBtn, &prevBtn, &nextBtn, &playbackBox, &inAtLabel, &inAtBox, &dropAtBox,
              &syncSessionBtn, &stack, &addMoveBtn, &duplicateBtn, &deleteBtn, &analyzeBtn, &rollBtn, &instantBtn,
              &previewBtn, &exportBtn, &exportRangeBox, &formatBox })
         root.addAndMakeVisible (c);
@@ -285,8 +285,7 @@ KoolaidEditor::KoolaidEditor (KoolaidProcessor& p) : AudioProcessorEditor (p), p
     transitionView.onEdited = [this]
     {
         edited();
-        lengthBox.setText (km::formatLength (proc.getModel().zoneEnd - proc.getModel().zoneStart, proc.getModel().beatsPerBar()));
-        dropAtBox.setText (km::formatBarPosition (proc.getModel().zoneEnd, proc.getModel()));
+        showZoneBoxes();
     };
     transitionView.onAskText = [this] (const juce::String& title, const juce::String& msg, const juce::String& initial,
                                        std::function<void (const juce::String&)> onOk)
@@ -372,26 +371,32 @@ KoolaidEditor::KoolaidEditor (KoolaidProcessor& p) : AudioProcessorEditor (p), p
     };
     playbackBox.setMouseCursor (juce::MouseCursor::PointingHandCursor);
 
-    lengthBox.onClick = [this]
+    inAtLabel.setText ("IN AT:");
+    inAtLabel.setFont (Skin::get().wide (16.0f));
+    inAtLabel.setInterceptsMouseClicks (false, false);
+    inAtBox.onClick = [this]
     {
         auto& m = proc.getModel();
         const double bpb = m.beatsPerBar();
         juce::PopupMenu menu;
-        menu.addSectionHeader ("BUILD ZONE LENGTH");
+        menu.addSectionHeader ("THE TRANSITION STARTS AT");
         const double lens[] = { bpb * 0.5, bpb, bpb * 2, bpb * 4, bpb * 8, bpb * 16 };
         for (int i = 0; i < 6; ++i)
-            menu.addItem (i + 1, km::formatLength (lens[i], bpb), lens[i] <= m.zoneEnd + 1.0e-6,
-                          std::abs ((m.zoneEnd - m.zoneStart) - lens[i]) < 1.0e-6);
-        menu.showMenuAsync (menuOptionsFor (&lengthBox), [this, lens] (int r)
+            menu.addItem (i + 1, km::formatBarPosition (m.zoneEnd - lens[i], m) + "   (" + km::formatLength (lens[i], bpb).toLowerCase() + " before the drop)",
+                          lens[i] <= m.zoneEnd + 1.0e-6, std::abs ((m.zoneEnd - m.zoneStart) - lens[i]) < 1.0e-6);
+        menu.addSeparator();
+        menu.addItem (50, "Type The Bar...");
+        menu.showMenuAsync (menuOptionsFor (&inAtBox), [this, lens] (int r)
         {
+            if (r == 50) { askZonePosition (true); return; }
             if (r <= 0) return;
             auto& mm = proc.getModel();
             mm.zoneStart = juce::jmax (0.0, mm.zoneEnd - lens[r - 1]);
             zoneEdited();
         });
     };
-    lengthBox.setMouseCursor (juce::MouseCursor::PointingHandCursor);
-    lengthBox.setTooltip ("How long the build is (or drag the zone's left handle)");
+    inAtBox.setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    inAtBox.setTooltip ("IN AT: where the transition starts, by your DAW's bar numbers (or drag the zone's left handle)");
 
     dropAtBox.onClick = [this]
     {
@@ -400,10 +405,13 @@ KoolaidEditor::KoolaidEditor (KoolaidProcessor& p) : AudioProcessorEditor (p), p
         const int bars = (int) std::floor (m.clipLengthBeats() / bpb + 1.0e-6);
         juce::PopupMenu menu;
         menu.addSectionHeader ("THE DROP HITS AT");
+        menu.addItem (1000000, "Type The Bar...");
+        menu.addSeparator();
         for (int b = 1; b <= bars; ++b)
             menu.addItem (b, km::formatBarPosition (b * bpb, m), true, std::abs (m.zoneEnd - b * bpb) < 1.0e-6);
         menu.showMenuAsync (menuOptionsFor (&dropAtBox), [this, bpb] (int r)
         {
+            if (r == 1000000) { askZonePosition (false); return; }
             if (r <= 0) return;
             auto& mm = proc.getModel();
             const double len = mm.zoneEnd - mm.zoneStart;
@@ -413,7 +421,7 @@ KoolaidEditor::KoolaidEditor (KoolaidProcessor& p) : AudioProcessorEditor (p), p
         });
     };
     dropAtBox.setMouseCursor (juce::MouseCursor::PointingHandCursor);
-    dropAtBox.setTooltip ("Where the drop lands (or drag the zone's right handle)");
+    dropAtBox.setTooltip ("DROP AT: where the drop lands, by your DAW's bar numbers (or drag the zone's right handle)");
 
     syncSessionBtn.setLitRegion ({ 1236, 531, 34, 30 });
     syncSessionBtn.onClick = [this] { toggleSync(); };
@@ -754,6 +762,8 @@ void KoolaidEditor::refreshAll()
     auto& s = proc.getSettings();
 
     presetName.setText (presetDisplayName());
+    // the colour of the art's own labels (PLAYBACK:, DROP AT:) in this theme
+    inAtLabel.setTextColour (Skin::get().getTheme() == Theme::light ? juce::Colour (0xff100a48) : juce::Colours::white);
     tempoBox.setText (m.hasTempoChanges() ? m.tempoText() : juce::String (m.bpm, 2));
     {
         juce::String tip = m.tempoSync ? "Following your DAW's tempo (turn SYNC off to set it by hand)" : "Drag up/down or double-click to type the tempo";
@@ -796,14 +806,13 @@ void KoolaidEditor::refreshAll()
         const double total = m.clipLengthBeats();
         barsBox.setText (km::formatBarPosition (0.0, m, false) + juce::String (juce::CharPointer_UTF8 ("\xe2\x80\x93"))
                          + km::formatBarPosition (total, m, false) + " (" + km::formatLength (total, m.beatsPerBar()) + ")");
-        lengthBox.setText (km::formatLength (m.zoneEnd - m.zoneStart, m.beatsPerBar()));
-        dropAtBox.setText (km::formatBarPosition (m.zoneEnd, m));
+        showZoneBoxes();
     }
     else
     {
         barsBox.setText ("BARS: --");
         barsBox.setTooltip ("Where this audio sits in your project - click to change the start bar");
-        lengthBox.setText ("--");
+        inAtBox.setText ("--");
         dropAtBox.setText ("--");
     }
     playbackBox.setText (km::playbackModeNames()[(int) s.playbackMode] + (s.loop ? " (LOOP)" : ""));
@@ -1067,6 +1076,44 @@ void KoolaidEditor::askClipBar()
             waveform.showMessage ("Bar numbers now count from " + juce::String (bar) + ", like your project");
         }
         m.clipStartBar = bar;
+        zoneEdited();
+    });
+}
+
+void KoolaidEditor::showZoneBoxes()
+{
+    const auto& m = proc.getModel();
+    inAtBox.setText (km::formatBarPosition (m.zoneStart, m));
+    dropAtBox.setText (km::formatBarPosition (m.zoneEnd, m));
+}
+
+void KoolaidEditor::askZonePosition (bool start, const juce::String& problem, const juce::String& typed)
+{
+    const auto& m = proc.getModel();
+    const juce::String ask = start ? "Where does the transition start?\nType it as your DAW's ruler shows it: bar.beat, like 139.3 (or just the bar: 139)."
+                                   : "Where does the drop hit?\nType it as your DAW's ruler shows it: bar.beat, like 140.3 (or just the bar: 140).\nThe transition keeps its length.";
+    askNumber (start ? "IN AT" : "DROP AT", problem.isEmpty() ? ask : problem + "\n\n" + ask,
+               typed.isNotEmpty() ? typed : km::formatBarPosition (start ? m.zoneStart : m.zoneEnd, m),
+               [this, start] (const juce::String& v)
+    {
+        auto& mm = proc.getModel();
+        double b = 0.0;
+        // (asked again with the reason, so a typo is seen on any tab)
+        if (! km::parseBarPosition (v, mm, b) || b < 0.0 || b > mm.clipLengthBeats() + 1.0e-6)
+            return askZonePosition (start, "\"" + v + "\" isn't a position in this song ("
+                                           + km::formatBarPosition (0.0, mm, false) + " to " + km::formatBarPosition (mm.clipLengthBeats(), mm, false) + ").", v);
+        if (start)
+        {
+            if (b > mm.zoneEnd - 0.25)
+                return askZonePosition (true, "The transition has to start before its drop (" + km::formatBarPosition (mm.zoneEnd, mm) + ").", v);
+            mm.zoneStart = b;
+        }
+        else
+        {
+            const double len = mm.zoneEnd - mm.zoneStart;
+            mm.zoneEnd = juce::jmax (0.25, b);
+            mm.zoneStart = juce::jmax (0.0, mm.zoneEnd - len);
+        }
         zoneEdited();
     });
 }

@@ -53,7 +53,11 @@ Plan your transitions while you're still writing, then keep mixing, recording vo
 
 For in-sync preview (and so it can tell you where to drop the export), the plug-in needs to know which bar of your project the audio starts on. Captures set this automatically. When you load a file it asks you. To change it later, click the **BARS:** read-out above the waveform, or use **Gear menu > Clip Starts At Bar**.
 
-Type the bar as your project shows it. If your project counts its first bar as **0** (Cubase shows a bar 0 at the very start), type **0**, or use **Gear menu > Project's First Bar Is > 0**: every bar number in Koolaid Man then matches your project, and the drop still plays at the same place. (If your transition looked one bar late in Koolaid Man, e.g. you needed 10–11 for Cubase's 9–10, this is why.)
+Type the bar as your project shows it. Cubase normally counts from bar **1**. If your project counts its first bar as **0** (Cubase shows a bar 0 at the very start), type **0**, or use **Gear menu > Project's First Bar Is > 0**. Either way only the numbers change: the drop still plays at the same place.
+
+**Do the numbers match?** Press play in your DAW and open the **TRANSITIONS** tab. Compare the **PLAYING** read-out at the top right with your DAW's position display:
+- Koolaid Man **one bar lower** (139.3 while Cubase shows 140.3): set **Gear menu > Project's First Bar Is > 1**.
+- Koolaid Man **one bar higher** (10.1 while Cubase shows 9.1): set it to **0**.
 
 ## Changed your song? Load it again
 
@@ -89,7 +93,10 @@ The pink **PRE-DROP (BUILD ZONE)** is the part of your audio that gets turned in
 
 - **Drag the left or right handle** to resize it. **Drag the middle** to move it.
 - It snaps to beats. Hold **Shift** while dragging for no snapping. Change the snap (bar, beat or 1/16) in **Gear menu > Zone Snap**.
-- **LENGTH** sets how long the build is. **DROP AT** sets the bar where the drop hits.
+- **IN AT** is where the transition starts. **DROP AT** is where the drop hits. Both use your project's bar numbers.
+  - Click either box for a list, or choose **Type The Bar...** and type a position the way your DAW's ruler shows it, like **139.3** (bar 139, beat 3) or just **139**.
+  - Changing **IN AT** changes how long the build is. The list shows each length (1/2 bar up to 16 bars before the drop).
+  - Changing **DROP AT** moves the whole transition and keeps its length.
 - **Click outside the zone** to move the playhead there.
 - **+ / –** zoom in and out, the square button zooms to fit. You can also hold **Ctrl** (Cmd on Mac) and use the mouse wheel to zoom, and use the plain wheel (or a trackpad swipe) to scroll left and right when zoomed in. On the **TIMELINE** tab the wheel over the move lanes scrolls the lanes; scroll over the waveform or the bar numbers to move along the song.
 
@@ -325,7 +332,7 @@ Click **TRANSITIONS** next to TIMELINE. You see the whole song:
   - **VARIATION**: the same moves with fresh settings. Keep pressing until it's right; locked moves stay as they are.
   - **DELETE**: removes the transition you're editing (a song keeps at least one).
 
-The **LENGTH** and **DROP AT** boxes, the moves stack, the cards, A/B, undo and the Tension knob all work on the transition you're editing. The music view shows the other transitions dimmed and this one's IN part in cyan. Transitions can't overlap: one's OUT starts after the previous one's IN ends.
+The **IN AT** and **DROP AT** boxes, the moves stack, the cards, A/B, undo and the Tension knob all work on the transition you're editing. The music view shows the other transitions dimmed and this one's IN part in cyan. Transitions can't overlap: one's OUT starts after the previous one's IN ends.
 
 ## Transition moves (page 4)
 

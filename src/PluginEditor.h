@@ -125,6 +125,9 @@ private:
     void showBrowseMenu (juce::Component* target);
     void saveAs();
     void askClipBar();
+    /** IN AT / DROP AT: type where the transition starts or where its drop hits. */
+    void askZonePosition (bool start, const juce::String& problem = {}, const juce::String& typed = {});
+    void showZoneBoxes();
     void savePreset();
     void showGearMenu();
     void showLoadMenu (juce::Component* target);
@@ -182,7 +185,8 @@ private:
     Btn playBtn { { 30, 524, 70, 38 } }, stopBtn { { 111, 524, 53, 38 } }, loopBtn { { 173, 524, 53, 38 } },
         prevBtn { { 236, 524, 53, 38 } }, nextBtn { { 297, 524, 53, 38 } };
     Box playbackBox { { 478, 529, 228, 33 }, { 482, 533, 198, 25 }, 20.0f, juce::Justification::centredLeft };
-    Box lengthBox { { 825, 529, 109, 33 }, { 829, 533, 72, 25 }, 20.0f, juce::Justification::centredLeft };
+    Box inAtBox { { 825, 529, 109, 33 }, { 829, 533, 72, 25 }, 20.0f, juce::Justification::centredLeft };
+    Box inAtLabel { { 757, 537, 58, 18 }, { 757, 537, 58, 18 }, 16.0f, juce::Justification::centredRight };   // over the art's "LENGTH:"
     Box dropAtBox { { 1050, 529, 136, 33 }, { 1054, 533, 106, 25 }, 20.0f, juce::Justification::centredLeft };
     Btn syncSessionBtn { { 1229, 527, 182, 38 } };
 

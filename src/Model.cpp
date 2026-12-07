@@ -847,6 +847,25 @@ juce::String formatBarPosition (double beats, const DropModel& m, bool withSixte
     return s;
 }
 
+bool parseBarPosition (const juce::String& text, const DropModel& m, double& beats)
+{
+    auto parts = juce::StringArray::fromTokens (text.trim().replaceCharacters (" :,", "..."), ".", "");
+    parts.removeEmptyStrings();
+    if (parts.isEmpty() || parts.size() > 3) return false;
+    for (int i = 0; i < parts.size(); ++i)
+        if (! parts[i].containsOnly (i == 0 ? "-0123456789" : "0123456789") || parts[i].lastIndexOfChar ('-') > 0)
+            return false;
+    const int bar = parts[0].getIntValue();
+    const int beat = parts.size() > 1 ? parts[1].getIntValue() : 1;
+    const int six = parts.size() > 2 ? parts[2].getIntValue() : 1;
+    const double beatUnit = 4.0 / m.tsDen;
+    const int sixPerBeat = juce::jmax (1, (int) std::round (beatUnit / 0.25));
+    if (beat < 1 || beat > m.tsNum || six < 1 || six > sixPerBeat) return false;
+    // the inverse of formatBarPosition: bars count from the clip's start bar
+    beats = (bar - m.clipStartBar) * m.beatsPerBar() + (beat - 1) * beatUnit + (six - 1) * 0.25;
+    return true;
+}
+
 juce::String formatLength (double beats, double bpb)
 {
     // round to what's shown (1/100 beat) first: a WAV a fraction of a sample longer than

@@ -2355,6 +2355,35 @@ int main (int argc, char** argv)
     if (formatLength (48.00002, 4.0) != "12 BARS" || formatLength (47.99998, 4.0) != "12 BARS" || formatLength (6.0, 4.0) != "1 BAR 2 BEATS")
     { std::cout << "FAIL length format: " << formatLength (48.00002, 4.0) << " / " << formatLength (6.0, 4.0) << "\n"; ++failures; }
 
+    // ---- typing a position (IN AT / DROP AT): what you type reads back as what's shown
+    {
+        int fails = 0;
+        DropModel pm;
+        struct Case { int num, den, first, clipStart; };
+        for (const auto& c : { Case { 4, 4, 1, 1 }, Case { 4, 4, 0, 0 }, Case { 4, 4, 1, 9 }, Case { 6, 8, 1, 1 }, Case { 7, 8, 0, 3 }, Case { 3, 4, 1, 1 } })
+        {
+            pm.tsNum = c.num; pm.tsDen = c.den; pm.firstBar = c.first; pm.clipStartBar = c.clipStart;
+            for (double b = 0.0; b < 200.0; b += 0.25)
+            {
+                double back = -1.0;
+                const auto shown = formatBarPosition (b, pm);
+                if (! parseBarPosition (shown, pm, back) || std::abs (back - b) > 1.0e-9)
+                {
+                    if (fails++ < 5) std::cout << "  " << c.num << "/" << c.den << " from bar " << c.first << ": " << b << " -> " << shown << " -> " << back << "\n";
+                }
+            }
+        }
+        pm.tsNum = 4; pm.tsDen = 4; pm.firstBar = 0; pm.clipStartBar = 0;
+        double v = -1.0;
+        if (! parseBarPosition ("139.3", pm, v) || std::abs (v - (139 * 4 + 2)) > 1.0e-9) { std::cout << "  139.3 -> " << v << "\n"; ++fails; }
+        if (! parseBarPosition (" 140 ", pm, v) || std::abs (v - 560.0) > 1.0e-9) { std::cout << "  140 -> " << v << "\n"; ++fails; }
+        if (! parseBarPosition ("139:3:2", pm, v) || std::abs (v - (139 * 4 + 2.25)) > 1.0e-9) { std::cout << "  139:3:2 -> " << v << "\n"; ++fails; }
+        for (const char* bad : { "", "abc", "139.5", "139.0", "139.3.5", "1.2.3.4", "13-9", "139.-3" })
+            if (parseBarPosition (bad, pm, v)) { std::cout << "  accepted \"" << bad << "\"\n"; ++fails; }
+        std::cout << "typed bar positions: " << (fails == 0 ? "ok" : "FAILED") << "\n";
+        failures += fails;
+    }
+
     std::cout << (failures == 0 ? "ALL TESTS PASSED" : "FAILURES: " + juce::String (failures)) << "\n";
     return failures == 0 ? 0 : 1;
 }
