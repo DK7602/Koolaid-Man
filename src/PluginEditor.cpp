@@ -322,7 +322,6 @@ KoolaidEditor::KoolaidEditor (KoolaidProcessor& p) : AudioProcessorEditor (p), p
     barsBox.setMouseCursor (juce::MouseCursor::PointingHandCursor);
     barsBox.setTooltip ("Where this audio sits in your project - click to change the start bar");
     captureBtn.onClick = [this] { showCaptureMenu(); };
-    captureBtn.setTooltip ("CAPTURE / FOLLOW MIX: take the song in from your DAW once, or keep it up to date every time your DAW plays it");
 
     waveform.onZoneEdited = [this] { zoneEdited(); };
     waveform.onLanesEdited = [this]
@@ -638,8 +637,34 @@ void KoolaidEditor::refreshTransport()
     playBtn.setGlow (lastPlaying ? col::lime : juce::Colours::transparentBlack);
     loopBtn.setGlow (s.loop ? col::cyan : juce::Colours::transparentBlack);
     const bool blinkOn = (juce::Time::getMillisecondCounter() / 400) % 2 == 0;
+    // FOLLOW MY MIX: green = up to date, orange = a transition needs one more play
+    const auto& fs = proc.getFollowStatus();
+    const bool needsPlay = proc.isFollowingMix() && (! fs.replay.empty() || fs.missed);
     captureBtn.setGlow (lastCapturing ? (blinkOn ? juce::Colours::red : col::hotPink)
-                                      : (lastCapture ? col::hotPink : (proc.isFollowingMix() ? col::lime : juce::Colours::transparentBlack)));
+                                      : (lastCapture ? col::hotPink
+                                                     : (needsPlay ? juce::Colour (0xffffb020)
+                                                                  : (proc.isFollowingMix() ? col::lime : juce::Colours::transparentBlack))));
+    {
+        juce::String tip = "CAPTURE / FOLLOW MY MIX: take the song in from your DAW once, or keep it up to date every time your DAW plays it";
+        if (proc.isFollowingMix())
+        {
+            if (! fs.replay.empty())
+            {
+                juce::StringArray bars;
+                for (const auto& t : proc.getTransitions())
+                    if (std::find (fs.replay.begin(), fs.replay.end(), t.id) != fs.replay.end())
+                        bars.add (juce::String (proc.getModel().clipStartBar + (int) std::floor (t.zoneEnd / proc.getModel().beatsPerBar() + 1.0e-6)));
+                tip = "FOLLOW MY MIX (orange): the mix changed in the transition" + juce::String (bars.size() > 1 ? "s at bars " : " at bar ")
+                    + bars.joinIntoString (", ") + ". Play " + (bars.size() > 1 ? "them" : "it") + " once more to hear the new mix.";
+            }
+            else if (fs.missed)
+                tip = "FOLLOW MY MIX (orange): some audio was missed. Play that part of the song again.";
+            else
+                tip = "FOLLOW MY MIX (green): up to date. Every transition matches your mix as Koolaid Man last heard it."
+                    + (fs.lastUpdate.isNotEmpty() ? " Last updated: " + fs.lastUpdate + "." : juce::String());
+        }
+        captureBtn.setTooltip (tip);
+    }
     const bool sync = proc.getSyncPreview();
     previewBtn.setLit (sync);
     syncSessionBtn.setLit (sync);
