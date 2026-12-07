@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Model.h"
+#include <algorithm>
 #include <atomic>
 #include <functional>
 
@@ -85,6 +86,38 @@ struct RenderResult
     int postLength = 0;                 // samples rendered after the drop (Impact / Sub Boom)
     int version = 0;
     int requestId = 0;                  // which request this render answers
+
+    /** Where the output differs from the song as loaded: each transition with its tails, and
+        song B from where it comes in. Sorted, not overlapping. SYNC TO SESSION plays the render
+        only there and lets the DAW's own audio through everywhere else, so its mutes, solos and
+        mix changes are heard. */
+    std::vector<std::pair<juce::int64, juce::int64>> changed;
+    void addChanged (juce::int64 a, juce::int64 b)
+    {
+        if (b <= a) return;
+        changed.push_back ({ a, b });
+        std::sort (changed.begin(), changed.end());
+        std::vector<std::pair<juce::int64, juce::int64>> merged;
+        for (auto& r : changed)
+            if (! merged.empty() && r.first <= merged.back().second) merged.back().second = juce::jmax (merged.back().second, r.second);
+            else merged.push_back (r);
+        changed = std::move (merged);
+    }
+    /** How much of the output at p is the render: 1 inside a changed stretch, fading in over the
+        'fade' samples before it and out over the 'fade' samples after it (where the render is
+        still the untouched song, so the switch is seamless). */
+    float renderWeight (juce::int64 p, double fade) const noexcept
+    {
+        double w = 0.0;
+        for (const auto& [a, b] : changed)
+        {
+            if ((double) p < (double) a - fade) break;
+            if (p < a)       w = juce::jmax (w, ((double) (p - a) + fade + 1.0) / (fade + 1.0));
+            else if (p < b)  return 1.0f;
+            else             w = juce::jmax (w, 1.0 - ((double) (p - b) + 1.0) / (fade + 1.0));
+        }
+        return (float) juce::jlimit (0.0, 1.0, w);
+    }
 
     /** Every transition in the song (the one being edited is 'active'), in samples. */
     struct Zone

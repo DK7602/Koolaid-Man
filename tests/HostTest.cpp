@@ -259,25 +259,43 @@ public:
             pump (50);
             const int block = 480;
             juce::AudioBuffer<float> buf (2, block);
-            bool insideOk = true, outsideOk = true;
-            for (double ppq = 16.0; ppq < 40.0; ppq += block / spb)
+            bool insideOk = true, outsideOk = true, beforeOk = true;
+            int insideChecked = 0, beforeChecked = 0;
+            const double fade = 0.010 * sr + 2.0;   // (the crossfade just outside each transition)
+            auto inChanged = [&] (juce::int64 q, double pad)
+            {
+                for (auto& [a, b] : result->changed)
+                    if ((double) q >= (double) a - pad && (double) q < (double) b + pad) return true;
+                return false;
+            };
+            check (result->changed.size() == 1 && result->changed[0].first == (juce::int64) std::llround (16.0 * spb),
+                   "the render knows where the transition changes the song (from its zone on)");
+            for (double ppq = 4.0; ppq < 40.0; ppq += block / spb)
             {
                 ph.set (ppq, true);
                 for (int ch = 0; ch < 2; ++ch) juce::FloatVectorOperations::fill (buf.getWritePointer (ch), 0.123f, block);
                 p.processBlock (buf, midi);
                 const auto pos = (juce::int64) std::floor (ppq * spb);
-                if (pos + block < result->length)
+                for (int i = 0; i < block; i += 37)
                 {
-                    for (int i = 0; i < block; i += 37)
-                        insideOk &= std::abs (buf.getSample (0, i) - result->mixAt (0, pos + i)) < 1.0e-5f;
-                }
-                else if (ppq > 32.5)
-                {
-                    for (int i = 0; i < block; i += 37)
-                        outsideOk &= std::abs (buf.getSample (0, i) - 0.123f) < 1.0e-6f;
+                    const auto q = pos + i;
+                    if (inChanged (q, 0.0))
+                    {
+                        if ((double) q >= (double) result->length - 0.005 * sr - 2.0) continue;   // (the clip's own 5 ms fade-out)
+                        insideOk &= std::abs (buf.getSample (0, i) - result->mixAt (0, q)) < 1.0e-5f;
+                        ++insideChecked;
+                    }
+                    else if (! inChanged (q, fade))
+                    {
+                        const bool ok = std::abs (buf.getSample (0, i) - 0.123f) < 1.0e-6f;
+                        if (q < result->length) { beforeOk &= ok; ++beforeChecked; }
+                        else outsideOk &= ok;
+                    }
                 }
             }
-            check (insideOk, "sync preview plays the rendered drop sample-accurately at the host position");
+            check (insideOk && insideChecked > 1000, "sync preview plays the rendered drop sample-accurately at the host position");
+            check (beforeOk && beforeChecked > 1000,
+                   "...and only the transition: in the clip's other bars the DAW's own audio goes through (its mutes and solos work)");
             check (outsideOk, "outside the clip the track audio passes through untouched");
             check (p.isSyncPlayheadActive(), "sync playhead active while the DAW plays");
 

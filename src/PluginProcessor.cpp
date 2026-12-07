@@ -490,22 +490,29 @@ void KoolaidProcessor::processMain (juce::AudioBuffer<float>& buffer)
         const double startPos = r->sampleOf (ppq - clipStartPpq);   // follows the song's tempo changes
         const bool replace = replaceInput.load();
         auto first = (juce::int64) std::floor (startPos);
-        // 5 ms crossfades where the clip starts and ends, so switching between the track and
-        // the drop never clicks
-        const double xfade = juce::jmax (16.0, 0.005 * sr);
-        for (int ch = 0; ch < numOut; ++ch)
-        {
-            auto* out = buffer.getWritePointer (ch);
-            for (int i = 0; i < numSamples; ++i)
+        // Only the transitions (and song B) are played: everywhere else the DAW's own audio goes
+        // through untouched, so its mutes, solos and mix changes are heard. 10 ms crossfades
+        // just outside each one (where the render is still the untouched song) and where the clip
+        // starts and ends, so switching between the track and the drop never clicks.
+        const double xfade = juce::jmax (16.0, 0.005 * sr), rfade = juce::jmax (32.0, 0.010 * sr);
+        bool any = false;
+        for (const auto& [a, b] : r->changed)
+            if ((double) a - rfade < (double) (first + numSamples) && (double) b + rfade > (double) first) { any = true; break; }
+        if (any)
+            for (int ch = 0; ch < numOut; ++ch)
             {
-                const juce::int64 p = first + i;
-                if (p >= 0 && p < len)
+                auto* out = buffer.getWritePointer (ch);
+                for (int i = 0; i < numSamples; ++i)
                 {
-                    const float w = (float) juce::jmin (1.0, (double) juce::jmin (p + 1, len - p) / xfade);
-                    out[i] = out[i] * (replace ? 1.0f - w : 1.0f) + sampleAt (ch, p, i) * gainAt (i) * w;
+                    const juce::int64 p = first + i;
+                    if (p >= 0 && p < len)
+                    {
+                        const float w = juce::jmin (r->renderWeight (p, rfade), (float) juce::jmin (1.0, (double) juce::jmin (p + 1, len - p) / xfade));
+                        if (w > 0.0f)
+                            out[i] = out[i] * (replace ? 1.0f - w : 1.0f) + sampleAt (ch, p, i) * gainAt (i) * w;
+                    }
                 }
             }
-        }
         playhead.store (first + numSamples);
         return;
     }

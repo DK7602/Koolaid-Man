@@ -528,6 +528,7 @@ struct ZoneCache::SongBCache
     std::shared_ptr<juce::AudioBuffer<float>> matched;
     // the song with B spliced in
     ClipPtr aIn; const void* matchedFor = nullptr; juce::int64 seam = -1, zs = -1, start = -1; int blend = -1;
+    juce::int64 spliceFrom = -1;   // where the spliced song starts to differ from the song
     bool autoGain = true; float gainDb = 0.0f;
     ClipPtr spliced;
 };
@@ -539,7 +540,7 @@ ZoneCache::~ZoneCache() = default;
     song, key shifted, loudness matched), from the beat of B that lands on the seam. With the
     blend on, the bars of B before that beat come in under the OUT part (high-passed, so the
     low end stays the old song's until the seam). Null if B isn't switched to. */
-static ClipPtr songWithB (const DropModel& model, ZoneCache* cache)
+static ClipPtr songWithB (const DropModel& model, ZoneCache* cache, juce::int64& spliceFrom)
 {
     const auto& b = model.songB;
     if (! b.active() || model.music == nullptr || b.clip == nullptr || b.clip->audio.getNumSamples() < 1024) return nullptr;
@@ -579,7 +580,10 @@ static ClipPtr songWithB (const DropModel& model, ZoneCache* cache)
     const auto start = juce::jlimit<juce::int64> (0, juce::jmax (0, Bm.getNumSamples() - 1), (juce::int64) std::llround (b.startBeat * spb));
     if (bc.spliced != nullptr && bc.aIn == model.music && bc.matchedFor == bc.matched.get() && bc.seam == seam && bc.zs == zs
         && bc.start == start && bc.blend == b.blend && bc.autoGain == b.autoGain && bc.gainDb == b.gainDb)
+    {
+        spliceFrom = bc.spliceFrom;
         return bc.spliced;
+    }
 
     // loudness: B's first 8 bars after the landing vs the song's 8 bars before the seam
     float g = juce::Decibels::decibelsToGain (b.gainDb);
@@ -610,12 +614,14 @@ static ClipPtr songWithB (const DropModel& model, ZoneCache* cache)
         out->audio.copyFrom (ch, 0, A, juce::jmin (ch, A.getNumChannels() - 1), 0, (int) seam);
         out->audio.addFrom (ch, (int) seam, Bm, juce::jmin (ch, Bm.getNumChannels() - 1), (int) start, (int) bLen, g);
     }
+    spliceFrom = seam;
     if (b.blend == 1)
     {
         // B's bars before the landing come in under the OUT part, high-passed (250 Hz)
         const int pre = (int) juce::jmin (seam - zs, start);
         if (pre > 64)
         {
+            spliceFrom = seam - pre;
             juce::AudioBuffer<float> p (2, pre);
             for (int ch = 0; ch < 2; ++ch) p.copyFrom (ch, 0, Bm, juce::jmin (ch, Bm.getNumChannels() - 1), (int) (start - pre), pre);
             const auto lo = zeroPhaseLowpassed (p, sr, 250.0);
@@ -633,6 +639,7 @@ static ClipPtr songWithB (const DropModel& model, ZoneCache* cache)
     }
     bc.aIn = model.music; bc.matchedFor = bc.matched.get(); bc.seam = seam; bc.zs = zs; bc.start = start;
     bc.blend = b.blend; bc.autoGain = b.autoGain; bc.gainDb = b.gainDb;
+    bc.spliceFrom = spliceFrom;
     bc.spliced = out;
     return out;
 }
@@ -642,7 +649,8 @@ ResultPtr renderDrop (const DropModel& model, AnalysisPtr analysis, int version,
     // SONG B: render the song with B spliced in after its seam (the transitions work on it as usual)
     if (model.songB.active() && model.music != nullptr)
     {
-        if (auto withB = songWithB (model, cache))
+        juce::int64 spliceFrom = 0;
+        if (auto withB = songWithB (model, cache, spliceFrom))
         {
             DropModel m2 = model;
             m2.music = withB;
@@ -650,6 +658,7 @@ ResultPtr renderDrop (const DropModel& model, AnalysisPtr analysis, int version,
             auto r = std::const_pointer_cast<RenderResult> (renderDrop (m2, analysis, version, cache));
             r->played = withB;
             r->source = model.music;   // (the result still answers to the song you loaded)
+            r->addChanged (spliceFrom, r->length);   // (from there on it's song B)
             if (r->base != nullptr)
             {
                 auto base = std::const_pointer_cast<RenderResult> (r->base);
@@ -769,6 +778,7 @@ ResultPtr renderDrop (const DropModel& model, AnalysisPtr analysis, int version,
             res->fx.copyFrom (ch, off + overlap, s->fx, ch, overlap, len - overlap);
         }
         prevEnd = juce::jmax (prevEnd, s->start + len);
+        res->addChanged (s->start, s->start + len);
     }
 
     // the same song without the Tension-linked moves, for the live Tension knob

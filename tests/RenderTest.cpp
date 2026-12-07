@@ -1447,6 +1447,28 @@ int main (int argc, char** argv)
             { std::cout << "FAIL: two transitions in one song\n"; ++failures; }
             if (! checkBuffer (y, "two transitions")) ++failures;
 
+            // SYNC TO SESSION only plays where the render changes the song: it must know every
+            // changed sample (outside its stretches the render is exactly the song)
+            {
+                bool covered = r->changed.size() == 2
+                               && r->changed[0].first == (juce::int64) std::llround (4.0 * spb)
+                               && r->changed[1].first == (juce::int64) std::llround (20.0 * spb);
+                juce::int64 outsideDiffs = 0;
+                for (juce::int64 i = 0; i < r->length; ++i)
+                {
+                    bool in = false;
+                    for (auto& [a, b] : r->changed) in |= i >= a && i < b;
+                    if (in) continue;
+                    for (int ch = 0; ch < 2; ++ch)
+                    {
+                        const float song = i < pad->audio.getNumSamples() ? pad->audio.getSample (ch, (int) i) : 0.0f;
+                        if (r->mixAt (ch, i) != song) ++outsideDiffs;
+                    }
+                }
+                std::cout << "  changed stretches: " << r->changed.size() << ", samples changed outside them: " << outsideDiffs << "\n";
+                if (! covered || outsideDiffs > 0) { std::cout << "FAIL: the render's changed stretches\n"; ++failures; }
+            }
+
             // the order the transitions are stored in doesn't matter
             DropModel swapped = m;
             swapped.zoneStart = down.zoneStart; swapped.zoneEnd = down.zoneEnd; swapped.inBeats = down.inBeats;
@@ -1715,6 +1737,8 @@ int main (int argc, char** argv)
         const auto expectLen = seam + (juce::int64) std::llround (songB->audio.getNumSamples() * 150.0 / 130.0);
         expectB (r->played != nullptr && std::abs ((double) (r->length - expectLen)) < 0.02 * spbA,
                  "the song switches into B at the seam, stretched to the song's tempo (" + juce::String ((double) r->length / spbA, 2) + " beats long)");
+        expectB (r->changed.size() == 1 && r->changed[0].first == (juce::int64) std::llround (16.0 * spbA) && r->changed[0].second == r->length,
+                 "SYNC TO SESSION plays the render from the transition to the end of song B (and the DAW's audio before it)");
         // B in time: its beat (now at 130) shows in the output's tempo after the seam
         {
             juce::AudioBuffer<float> after (2, (int) juce::jmin<juce::int64> (r->length - seam - 2000, (juce::int64) (24 * spbA)));

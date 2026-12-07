@@ -454,7 +454,7 @@ The buttons under the waveform, left to right: **Play/Pause**, **Stop** (and bac
 
 ## In sync with your session
 
-When **SYNC TO SESSION** / **PREVIEW (IN SYNC)** is lit and your DAW is playing, Koolaid Man plays the finished drop **at the exact bars** where the audio sits in your project, sample-accurate, and replaces the track's own audio there. Outside those bars your track plays normally. The playhead turns yellow while it's following the DAW.
+When **SYNC TO SESSION** / **PREVIEW (IN SYNC)** is lit and your DAW is playing, Koolaid Man plays the finished drop **at the exact bars** where the audio sits in your project, sample-accurate, and replaces the track's own audio there. Only the transitions themselves are replaced (each from the start of its build to the end of its tails, and song B from where it comes in): everywhere else, even with a whole song loaded, your DAW's own audio plays straight through, so muting, soloing and mix changes work as usual. The playhead turns yellow while it's following the DAW.
 
 - Want to hear it on top of the original instead? **Gear menu > In-Sync Preview > Layer On Top**.
 - If the drop plays in the wrong place, check the clip's start bar (click the **BARS:** read-out).
