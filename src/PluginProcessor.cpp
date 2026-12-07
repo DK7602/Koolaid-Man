@@ -845,6 +845,10 @@ void KoolaidProcessor::takeInMix()
             head.pos = tapeNext;   // (a sample of rounding in the host's position: it's still one stretch)
         if (tapeNext >= 0 && head.pos != tapeNext)
         {
+            // (a jump a few samples long, block after block, means Koolaid Man's tempo isn't the DAW's)
+            if (hostPlaying.load() && ++pass.jumps <= 6)
+                pass.jumpNotes.add ("at " + km::formatBarPosition (model.sampleToBeat ((double) tapeNext, sr), model)
+                                    + " by " + juce::String (head.pos - tapeNext) + " samples");
             // the transport jumped (or started again): what we had is complete
             for (auto& [b, t] : takes) evaluateTake (t);
             takes.clear();
@@ -919,6 +923,14 @@ void KoolaidProcessor::takeInMix()
     const auto now = juce::Time::getMillisecondCounter();
     if (! readyPatches.empty() && (! hostPlaying.load() || now - lastPatchMs > 1500 || readyPatches.size() > 16))
         applyMixPatches();
+    if (hostPlaying.load())
+        passPlaying = true;
+    else if (passPlaying)
+    {
+        passPlaying = false;
+        if (use) logPassReport();
+        pass = {};
+    }
 }
 
 void KoolaidProcessor::evaluateTake (BarTake& t)
@@ -927,13 +939,14 @@ void KoolaidProcessor::evaluateTake (BarTake& t)
     const auto music = model.music;
     if (n <= 0 || music == nullptr) return;
     const double sr = music->sampleRate;
-    if (n < (juce::int64) (0.05 * sr)) return;   // too little to judge
+    if (n < (juce::int64) (0.05 * sr)) { ++pass.tooShort; return; }   // too little to judge
     const double samples = 2.0 * (double) n;
     // nothing coming in where the song plays (a muted bus, a soloed track): leave it alone
     const bool silentIn = t.heard < samples * 1.0e-7, songThere = t.ref > samples * 1.0e-5;
     if (silentIn && songThere)
     {
         followStatus.ignoredSilence = true;
+        ++pass.silent;
         return;
     }
     // changed: first sample by sample (more than -35 dB of the song, and not just a whisper of
@@ -957,6 +970,7 @@ void KoolaidProcessor::evaluateTake (BarTake& t)
                                  + juce::String (k) + " bar(s) (start bar " + juce::String (model.clipStartBar)
                                  + ", bars counted from " + juce::String (model.firstBar) + ")");
             }
+            ++pass.shifted;
             return;
         }
     }
@@ -970,7 +984,7 @@ void KoolaidProcessor::evaluateTake (BarTake& t)
         const float* songCh[2] = { music->audio.getReadPointer (0, from), music->audio.getReadPointer (juce::jmin (1, last), from) };
         const auto bc = km::bandChange (heardCh, songCh, 2, (int) n, sr);
         changed = bc.changed();
-        if (! changed) ++followStatus.wobbleBars;
+        if (! changed) { ++followStatus.wobbleBars; ++pass.wobble; }
         if (mixLogLines < 400)
         {
             ++mixLogLines;
@@ -982,6 +996,15 @@ void KoolaidProcessor::evaluateTake (BarTake& t)
                              + (changed ? "changed" : "same sound (effects that vary each pass), kept"));
         }
     }
+
+    if (changed)
+    {
+        ++pass.changed;
+        if (pass.changedBars.size() < 40)
+            pass.changedBars.addIfNotAlreadyThere (km::formatBarPosition (model.sampleToBeat ((double) t.from, sr), model, false));
+    }
+    else if (! waveChanged)
+        ++pass.same;
 
     // the transitions on these bars
     const auto shown = currentResult != nullptr ? currentResult->source : nullptr;
@@ -1024,6 +1047,41 @@ void KoolaidProcessor::evaluateTake (BarTake& t)
     for (int ch = 0; ch < 2; ++ch)
         p.audio.copyFrom (ch, 0, t.audio, ch, (int) (t.from - t.start), (int) n);
     readyPatches.push_back (std::move (p));
+}
+
+void KoolaidProcessor::logPassReport()
+{
+    if (! pass.any()) return;
+    const auto music = model.music;
+    juce::String s = "#" + juce::String (instanceId) + " FOLLOW MIX, this play: "
+                   + juce::String (pass.same + pass.wobble + pass.changed + pass.shifted) + " bar takes checked: "
+                   + juce::String (pass.same) + " the same, " + juce::String (pass.wobble) + " the same sound (effects vary), "
+                   + juce::String (pass.changed) + " changed" + (pass.changedBars.isEmpty() ? juce::String() : " (" + pass.changedBars.joinIntoString (", ") + ")")
+                   + ", " + juce::String (pass.shifted) + " out of line, " + juce::String (pass.silent) + " silent, "
+                   + juce::String (pass.tooShort) + " too short to judge; " + juce::String (pass.jumps) + " jumps in the position"
+                   + (pass.jumpNotes.isEmpty() ? juce::String() : " (" + pass.jumpNotes.joinIntoString ("; ") + ")")
+                   + "; start bar " + juce::String (model.clipStartBar) + ", bars from " + juce::String (model.firstBar)
+                   + ", tempo " + model.tempoText() + (hostHasTempo.load() ? "" : " (the DAW sent no tempo)");
+    km::diag::write (s);
+    // every transition still waiting, and why
+    const auto shown = currentResult != nullptr ? currentResult->source : nullptr;
+    const double sr = music != nullptr ? music->sampleRate : engineRate;
+    for (const auto& tr : getTransitions())
+    {
+        const auto& list = followStatus.replay;
+        if (std::find (list.begin(), list.end(), tr.id) == list.end()) continue;
+        const auto a = (juce::int64) std::llround (model.beatToSample (tr.zoneStart, sr));
+        const auto b = (juce::int64) std::llround (model.beatToSample (juce::jmax (tr.endBeats(), tr.zoneEnd + 1.0), sr));
+        const auto ch = cleanHeard.find (tr.id);
+        const auto rv = replayVersion.find (tr.id);
+        const double heardPct = ch != cleanHeard.end() && b > a ? 100.0 * (double) ch->second / (double) (b - a) : 0.0;
+        km::diag::write ("#" + juce::String (instanceId) + "   PLAY AGAIN " + km::formatBarPosition (tr.zoneStart, model, false) + " > "
+                         + km::formatBarPosition (tr.zoneEnd, model, false) + ": heard unchanged " + juce::String (heardPct, 0)
+                         + "% of it (90% clears it); needs song version " + (rv != replayVersion.end() ? juce::String (rv->second) : juce::String ("any"))
+                         + ", the preview plays version " + (shown != nullptr ? juce::String (shown->version) : juce::String ("none"))
+                         + (shown != nullptr && music != nullptr && shown != music && shown->lineage != music->lineage ? " (of another copy of the song)" : "")
+                         + ", the song is version " + (music != nullptr ? juce::String (music->version) : juce::String ("none")));
+    }
 }
 
 int KoolaidProcessor::shiftedMatch (const BarTake& t) const

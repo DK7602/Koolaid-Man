@@ -396,6 +396,15 @@ private:
     int alignOffsetSeen = std::numeric_limits<int>::min();
     juce::uint64 alignLineageSeen = 0;
     int mixLogLines = 0;                         // (the log gets the first few hundred comparisons)
+    // what FOLLOW MIX made of one play (start to stop), written to the log when it stops
+    struct PassReport
+    {
+        int same = 0, wobble = 0, changed = 0, shifted = 0, silent = 0, tooShort = 0, jumps = 0;
+        juce::StringArray changedBars, jumpNotes;
+        bool any() const { return same + wobble + changed + shifted + silent + tooShort + jumps > 0; }
+    } pass;
+    bool passPlaying = false;
+    void logPassReport();
     void evaluateTake (BarTake&);
     void applyMixPatches();
 
