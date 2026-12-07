@@ -1193,10 +1193,17 @@ void KoolaidEditor::showCaptureMenu()
     menu.addItem (2, "FOLLOW MY MIX: keep the song up to date every time your DAW plays it", proc.hasMusic(), proc.isFollowingMix());
     menu.addItem (-1, proc.hasMusic() ? "Mix, vocals, master: bars that changed are updated and their transitions re-rendered. No re-exporting."
                                       : "Load or capture the song once first, then switch this on.", false);
+    if (proc.isFollowingMix())
+    {
+        const auto& fs = proc.getFollowStatus();
+        const bool behind = ! fs.replay.empty() || fs.missed;
+        menu.addItem (3, "Mark Up To Date (it sounds right to me: clear PLAY AGAIN)", behind);
+    }
     menu.showMenuAsync (menuOptionsFor (&captureBtn), [this] (int r)
     {
         if (r == 1) { proc.armCapture (! proc.isCaptureArmed()); refreshTransport(); waveform.repaint(); }
         else if (r == 2) { proc.setFollowMix (! proc.isFollowingMix()); refreshTransport(); waveform.repaint(); }
+        else if (r == 3) { proc.markFollowUpToDate(); refreshTransport(); waveform.repaint(); transitionView.refresh(); }
     });
 }
 

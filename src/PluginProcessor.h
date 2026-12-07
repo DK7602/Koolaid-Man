@@ -203,8 +203,11 @@ public:
         juce::String lastUpdate;           // e.g. "bars 40-44"
         bool missed = false;               // some audio couldn't be taken in: play that part again
         bool ignoredSilence = false;       // bars came in silent (muted / soloed?) and were left as they were
+        int wobbleBars = 0;                // bars that differed sample by sample but sounded the same (kept)
     };
     const FollowStatus& getFollowStatus() const { return followStatus; }
+    /** Your ears have the final say: clear PLAY AGAIN everywhere (and "missed some audio"). */
+    void markFollowUpToDate();
 
     /** SONG B (beat switch / next song): load it, and the edited transition switches into it.
         Its tempo is detected (you can change it); the key shift and loudness are up to you. */
@@ -378,6 +381,8 @@ private:
     juce::uint32 lastPatchMs = 0;
     FollowStatus followStatus;
     std::map<int, juce::int64> cleanHeard;       // transition id -> samples heard unchanged since it changed
+    std::map<int, int> replayVersion;            // transition id -> the song version with its new bars (-1: not in yet)
+    int mixLogLines = 0;                         // (the log gets the first few hundred comparisons)
     void evaluateTake (BarTake&);
     void applyMixPatches();
 

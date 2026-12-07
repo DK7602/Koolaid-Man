@@ -91,7 +91,8 @@ set(KOOLAID_CORE_SOURCES
     src/SectionDetector.cpp
     src/DiagLog.cpp
     src/Presets.cpp
-    src/LiveEngine.cpp)
+    src/LiveEngine.cpp
+    src/MixCompare.cpp)
 
 target_sources(KoolaidMan PRIVATE
     ${KOOLAID_CORE_SOURCES}

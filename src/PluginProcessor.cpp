@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "MixCompare.h"
 #include <set>
 #include "PluginEditor.h"
 #include "DrumDetector.h"
@@ -724,8 +725,18 @@ void KoolaidProcessor::setFollowMix (bool on)
         readyPatches.clear();
         followStatus.replay.clear();
         cleanHeard.clear();
+        replayVersion.clear();
     }
     followMixOn.store (on, std::memory_order_release);
+}
+
+void KoolaidProcessor::markFollowUpToDate()
+{
+    followStatus.replay.clear();
+    followStatus.missed = false;
+    cleanHeard.clear();
+    replayVersion.clear();
+    km::diag::write ("#" + juce::String (instanceId) + " FOLLOW MIX: marked up to date by hand");
 }
 
 void KoolaidProcessor::recordTape (const juce::AudioBuffer<float>& buffer, const RenderResult& r, double ppq) noexcept
@@ -889,31 +900,61 @@ void KoolaidProcessor::evaluateTake (BarTake& t)
         followStatus.ignoredSilence = true;
         return;
     }
-    // changed: the difference is more than -35 dB of the song (and not just a whisper of noise)
-    const bool changed = t.diff > t.ref * 3.16e-4 && t.diff > samples * 1.0e-8;
+    // changed: first sample by sample (more than -35 dB of the song, and not just a whisper of
+    // noise), then as the ear hears it, so effects that never play back the same twice don't count
+    const bool waveChanged = t.diff > t.ref * 3.16e-4 && t.diff > samples * 1.0e-8;
+    bool changed = waveChanged;
+    if (waveChanged)
+    {
+        const int off = (int) (t.from - t.start), from = (int) t.from;
+        const int last = music->audio.getNumChannels() - 1;
+        const float* heardCh[2] = { t.audio.getReadPointer (0, off), t.audio.getReadPointer (1, off) };
+        const float* songCh[2] = { music->audio.getReadPointer (0, from), music->audio.getReadPointer (juce::jmin (1, last), from) };
+        const auto bc = km::bandChange (heardCh, songCh, 2, (int) n, sr);
+        changed = bc.changed();
+        if (! changed) ++followStatus.wobbleBars;
+        if (mixLogLines < 400)
+        {
+            ++mixLogLines;
+            const double waveDb = 10.0 * std::log10 (juce::jmax (1.0e-20, t.diff) / juce::jmax (1.0e-20, t.ref));
+            const int bar = model.clipStartBar + (int) std::floor (model.sampleToBeat ((double) t.from, sr) / model.beatsPerBar() + 1.0e-6);
+            km::diag::write ("#" + juce::String (instanceId) + " FOLLOW MIX bar " + juce::String (bar)
+                             + ": samples differ by " + juce::String (waveDb, 1) + " dB; bands moved " + juce::String (bc.meanDb, 2)
+                             + " dB on average, " + juce::String (bc.maxDb, 2) + " dB at most (band " + juce::String (bc.band) + ") -> "
+                             + (changed ? "changed" : "same sound (effects that vary each pass), kept"));
+        }
+    }
 
     // the transitions on these bars
-    const bool upToDate = ! renderPending.load() && currentResult != nullptr && currentResult->source == model.music;
+    const auto shown = currentResult != nullptr ? currentResult->source : nullptr;
     for (const auto& tr : getTransitions())
     {
-        const auto a = (juce::int64) model.beatToSample (tr.zoneStart, sr);
-        const auto b = (juce::int64) model.beatToSample (juce::jmax (tr.endBeats(), tr.zoneEnd + 1.0), sr);
-        if (t.to <= a || t.from >= b) continue;
+        const auto a = (juce::int64) std::llround (model.beatToSample (tr.zoneStart, sr));
+        const auto b = (juce::int64) std::llround (model.beatToSample (juce::jmax (tr.endBeats(), tr.zoneEnd + 1.0), sr));
+        if (juce::jmin (t.to, b) - juce::jmax (t.from, a) < (juce::int64) (0.05 * sr)) continue;   // (not just a sample of rounding at a bar line)
         auto& list = followStatus.replay;
         const bool listed = std::find (list.begin(), list.end(), tr.id) != list.end();
         if (changed)
         {
             if (! listed) list.push_back (tr.id);
             cleanHeard[tr.id] = 0;
+            replayVersion[tr.id] = -1;   // (the version with the new bars, once they're in)
         }
-        else if (listed && upToDate)
+        else if (listed)
         {
+            // heard unchanged, and with a render that has the new bars in it
+            const auto rv = replayVersion.find (tr.id);
+            const int need = rv != replayVersion.end() ? rv->second : 0;
+            const bool rendered = need >= 0 && shown != nullptr
+                                  && (shown == music || (music->lineage != 0 && shown->lineage == music->lineage && shown->version >= need));
+            if (! rendered) continue;
             auto& c = cleanHeard[tr.id];
             c += juce::jmin (t.to, b) - juce::jmax (t.from, a);
             if (c >= (juce::int64) (0.9 * (double) (b - a)))
             {
                 list.erase (std::remove (list.begin(), list.end(), tr.id), list.end());
                 cleanHeard.erase (tr.id);
+                replayVersion.erase (tr.id);
             }
         }
     }
@@ -949,6 +990,8 @@ void KoolaidProcessor::applyMixPatches()
     }
     readyPatches.clear();
     if (hi <= lo) return;
+    for (auto& [id, v] : replayVersion)
+        if (v < 0) v = clip->version;
     if (clip->patches.size() > 256)
         clip->patches.erase (clip->patches.begin(), clip->patches.end() - 256);
 

@@ -682,7 +682,7 @@ public:
             const int total = original->audio.getNumSamples();
             juce::MidiBuffer mb;
             // one pass through the whole song; 'gainAt' is the mix the DAW plays (bar by bar)
-            auto pass = [&] (std::function<float (double beat)> gainAt)
+            auto passWith = [&] (std::function<float (int ch, int i)> sampleAt)
             {
                 juce::AudioBuffer<float> b (2, 512);
                 for (int pos = 0; pos + 512 <= total; pos += 512)
@@ -690,7 +690,7 @@ public:
                     fph.set (clipPpq + pos / spbF, true, bpm);
                     for (int ch = 0; ch < 2; ++ch)
                         for (int i = 0; i < 512; ++i)
-                            b.setSample (ch, i, original->audio.getSample (ch, pos + i) * gainAt ((pos + i) / spbF));
+                            b.setSample (ch, i, sampleAt (ch, pos + i));
                     q.processBlock (b, mb);
                     if ((pos / 512) % 40 == 0) pump (5);
                 }
@@ -698,6 +698,10 @@ public:
                 q.processBlock (b, mb);
                 pump (300);
                 waitForRender (q);
+            };
+            auto pass = [&] (std::function<float (double beat)> gainAt)
+            {
+                passWith ([&] (int ch, int i) { return original->audio.getSample (ch, i) * gainAt (i / spbF); });
             };
             auto gainOf = [&] (double beat) { const auto& a = q.getModel().music->audio; const int i = (int) (beat * spbF) + 100;
                                               return a.getSample (0, i) / (original->audio.getSample (0, i) == 0.0f ? 1.0f : original->audio.getSample (0, i)); };
@@ -735,6 +739,46 @@ public:
             const auto& a2 = q2.getModel().music;
             check (q2.isFollowingMix() && a2 != nullptr && std::abs (a2->audio.getSample (0, (int) (23.0 * spbF) + 100) - before->audio.getSample (0, (int) (23.0 * spbF) + 100)) < 1.0e-4f,
                    "FOLLOW MIX and the updated song are saved with the project");
+
+            // a mix that never plays back the same twice (a chorus whose LFO starts somewhere else
+            // every pass): only a real change counts, and PLAY AGAIN still clears
+            auto chorus = [&] (double phase, std::function<float (double beat)> gainAt)
+            {
+                return [&, phase, gainAt] (int ch, int i)
+                {
+                    const double d = sr * (0.012 + 0.0015 * std::sin (juce::MathConstants<double>::twoPi * 0.8 * i / sr + phase + ch));
+                    const double at = i - d;
+                    const int j = (int) std::floor (at);
+                    const float f = (float) (at - j);
+                    const float wet = j < 0 ? 0.0f : original->audio.getSample (ch, j) * (1.0f - f) + original->audio.getSample (ch, juce::jmin (total - 1, j + 1)) * f;
+                    return (original->audio.getSample (ch, i) + 0.25f * wet) * gainAt (i / spbF);
+                };
+            };
+            auto flat = [] (double) { return 1.0f; };
+            passWith (chorus (0.3, flat));   // the chorus goes on: a real change, everywhere
+            check (q.getModel().music != before && q.getFollowStatus().replay.size() == 1,
+                   "FOLLOW MIX: a chorus added to the mix is a change (the transition asks for one more play)");
+            const auto withChorus = q.getModel().music;
+            const int wobbleBefore = q.getFollowStatus().wobbleBars;
+            passWith (chorus (2.1, flat));   // the same chorus, its LFO somewhere else
+            check (q.getModel().music == withChorus && q.getFollowStatus().wobbleBars > wobbleBefore && q.getFollowStatus().replay.empty(),
+                   "FOLLOW MIX: a chorus that never plays the same twice isn't a change, and the transition turns green ("
+                       + juce::String (q.getFollowStatus().wobbleBars - wobbleBefore) + " bars wobbled)");
+
+            // a real 1 dB change in the bar right before the transition, still with the wobble
+            passWith (chorus (4.0, [] (double beat) { return beat >= 22.0 && beat < 26.0 ? 0.5f : 1.0f; }));   // (the transition changes)
+            check (q.getFollowStatus().replay.size() == 1, "...a change in the transition asks for one more play");
+            const auto m2 = q.getModel().music;
+            const juce::String bar4 = "bar " + juce::String (q.getModel().clipStartBar + 4);
+            passWith (chorus (5.5, [] (double beat) { return beat >= 22.0 && beat < 26.0 ? 0.5f : (beat >= 16.0 && beat < 20.0 ? 0.891f : 1.0f); }));
+            check (q.getModel().music != m2 && q.getFollowStatus().lastUpdate == bar4,
+                   "FOLLOW MIX: a bar turned down 1 dB is still heard as a change (" + q.getFollowStatus().lastUpdate + ")");
+            check (q.getFollowStatus().replay.empty(), "...and the transition next to it turns green although other bars changed");
+
+            passWith (chorus (1.0, [] (double beat) { return beat >= 22.0 && beat < 26.0 ? 0.25f : 1.0f; }));
+            const bool flagged = ! q.getFollowStatus().replay.empty();
+            q.markFollowUpToDate();
+            check (flagged && q.getFollowStatus().replay.empty() && ! q.getFollowStatus().missed, "FOLLOW MIX: Mark Up To Date clears PLAY AGAIN");
             q.setPlayHead (nullptr);
             q.releaseResources();
         }
