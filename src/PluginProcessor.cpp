@@ -782,6 +782,25 @@ void KoolaidProcessor::recordTape (const juce::AudioBuffer<float>& buffer, const
 
 void KoolaidProcessor::takeInMix()
 {
+    // a transition that was deleted (or undone away) can't be played again: forget it
+    if (! followStatus.replay.empty())
+    {
+        const auto all = getTransitions();
+        auto& list = followStatus.replay;
+        for (auto it = list.begin(); it != list.end();)
+        {
+            const int id = *it;
+            if (std::none_of (all.begin(), all.end(), [id] (const Transition& t) { return t.id == id; }))
+            {
+                cleanHeard.erase (id);
+                replayVersion.erase (id);
+                it = list.erase (it);
+            }
+            else
+                ++it;
+        }
+    }
+
     // read everything queued (also when FOLLOW MIX is off or there's no song, so the queue empties)
     const auto music = model.music;
     const bool use = settings.followMix && music != nullptr && music->audio.getNumSamples() > 0;

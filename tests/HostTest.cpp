@@ -793,6 +793,17 @@ public:
                    "FOLLOW MIX: a bar turned down 1 dB is still heard as a change (" + q.getFollowStatus().lastUpdate + ")");
             check (q.getFollowStatus().replay.empty(), "...and the transition next to it turns green although other bars changed");
 
+            // a transition that's deleted while it says PLAY AGAIN: forgotten (it can't be played again)
+            {
+                const int extra = q.addTransition (12.0, km::TransitionKind::Switch);
+                passWith (chorus (2.5, [] (double beat) { return beat >= 8.0 && beat < 12.0 ? 0.5f : 1.0f; }));
+                const auto& rp = q.getFollowStatus().replay;
+                const bool listed = extra != 0 && std::find (rp.begin(), rp.end(), extra) != rp.end();
+                q.removeTransition (extra);
+                pump (300);
+                check (listed && std::find (rp.begin(), rp.end(), extra) == rp.end(),
+                       "FOLLOW MIX: a transition deleted while it says PLAY AGAIN is forgotten (so the icon can turn green)");
+            }
             passWith (chorus (1.0, [] (double beat) { return beat >= 22.0 && beat < 26.0 ? 0.25f : 1.0f; }));
             const bool flagged = ! q.getFollowStatus().replay.empty();
             q.markFollowUpToDate();
