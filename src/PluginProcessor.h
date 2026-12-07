@@ -7,6 +7,7 @@
 #include "Presets.h"
 #include "LiveEngine.h"
 #include <optional>
+#include <limits>
 
 /** Raw audio as it was loaded (at its own sample rate). */
 struct SourceAudio
@@ -204,10 +205,17 @@ public:
         bool missed = false;               // some audio couldn't be taken in: play that part again
         bool ignoredSilence = false;       // bars came in silent (muted / soloed?) and were left as they were
         int wobbleBars = 0;                // bars that differed sample by sample but sounded the same (kept)
+        /** The song is out of line with the project: what the DAW plays is what Koolaid Man has
+            this many bars later (> 0: its transitions play late) or earlier (< 0). 0 = in line. */
+        int outOfLineBars = 0;
+        int outOfLineSerial = 0;           // counts each time it's found
     };
     const FollowStatus& getFollowStatus() const { return followStatus; }
     /** Your ears have the final say: clear PLAY AGAIN everywhere (and "missed some audio"). */
     void markFollowUpToDate();
+    /** Puts the song where the DAW plays it (after FOLLOW MIX found it out of line): counts bars
+        from 1 if that makes the start bar you gave right, else moves the song. Says what it did. */
+    juce::String lineUpWithProject();
 
     /** SONG B (beat switch / next song): load it, and the edited transition switches into it.
         Its tempo is detected (you can change it); the key shift and loudness are up to you. */
@@ -382,6 +390,11 @@ private:
     FollowStatus followStatus;
     std::map<int, juce::int64> cleanHeard;       // transition id -> samples heard unchanged since it changed
     std::map<int, int> replayVersion;            // transition id -> the song version with its new bars (-1: not in yet)
+    // out of line with the project: bars heard a whole number of bars away from where they should be
+    int shiftedMatch (const BarTake&) const;
+    int alignVote = 0, alignVotes = 0;
+    int alignOffsetSeen = std::numeric_limits<int>::min();
+    juce::uint64 alignLineageSeen = 0;
     int mixLogLines = 0;                         // (the log gets the first few hundred comparisons)
     void evaluateTake (BarTake&);
     void applyMixPatches();

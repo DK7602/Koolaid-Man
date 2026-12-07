@@ -803,6 +803,16 @@ void KoolaidProcessor::takeInMix()
 
     // read everything queued (also when FOLLOW MIX is off or there's no song, so the queue empties)
     const auto music = model.music;
+    // the song moved (its start bar or the bar numbering changed) or is another song: whether it's
+    // in line has to be found again
+    if (const int offset = model.clipStartBar - model.firstBar;
+        offset != alignOffsetSeen || (music != nullptr && music->lineage != alignLineageSeen))
+    {
+        alignOffsetSeen = offset;
+        alignLineageSeen = music != nullptr ? music->lineage : 0;
+        alignVotes = 0;
+        followStatus.outOfLineBars = 0;
+    }
     const bool use = settings.followMix && music != nullptr && music->audio.getNumSamples() > 0;
     if (tapeLost.exchange (false))
     {
@@ -929,6 +939,28 @@ void KoolaidProcessor::evaluateTake (BarTake& t)
     // changed: first sample by sample (more than -35 dB of the song, and not just a whisper of
     // noise), then as the ear hears it, so effects that never play back the same twice don't count
     const bool waveChanged = t.diff > t.ref * 3.16e-4 && t.diff > samples * 1.0e-8;
+
+    // out of line with the project? Not the song's bar here, but the song's bar a whole bar or two
+    // away: the song sits in the wrong place (its start bar), the mix didn't change. Copying it in
+    // would scramble the song, so it's left alone, and two such bars in a row ask to line it up.
+    if (waveChanged)
+    {
+        if (const int k = shiftedMatch (t); k != 0)
+        {
+            alignVotes = k == alignVote ? alignVotes + 1 : 1;
+            alignVote = k;
+            if (alignVotes >= 2 && followStatus.outOfLineBars != k)
+            {
+                followStatus.outOfLineBars = k;
+                ++followStatus.outOfLineSerial;
+                km::diag::write ("#" + juce::String (instanceId) + " FOLLOW MIX: the song is out of line with the project by "
+                                 + juce::String (k) + " bar(s) (start bar " + juce::String (model.clipStartBar)
+                                 + ", bars counted from " + juce::String (model.firstBar) + ")");
+            }
+            return;
+        }
+    }
+    alignVotes = 0;
     bool changed = waveChanged;
     if (waveChanged)
     {
@@ -992,6 +1024,61 @@ void KoolaidProcessor::evaluateTake (BarTake& t)
     for (int ch = 0; ch < 2; ++ch)
         p.audio.copyFrom (ch, 0, t.audio, ch, (int) (t.from - t.start), (int) n);
     readyPatches.push_back (std::move (p));
+}
+
+int KoolaidProcessor::shiftedMatch (const BarTake& t) const
+{
+    const auto music = model.music;
+    if (music == nullptr) return 0;
+    const double sr = music->sampleRate;
+    const juce::int64 n = t.to - t.from, len = music->audio.getNumSamples();
+    const int off = (int) (t.from - t.start), last = music->audio.getNumChannels() - 1;
+    const double bpb = model.beatsPerBar(), beat = model.sampleToBeat ((double) t.from, sr);
+    int best = 0;
+    double bestRatio = 1.0e30;
+    for (const int k : { -2, -1, 1, 2 })
+    {
+        const auto s = (juce::int64) std::llround (model.beatToSample (beat + k * bpb, sr));
+        if (s < 0 || s + n > len) continue;
+        double d = 0.0, r = 0.0;
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const float* x = t.audio.getReadPointer (ch, off);
+            const float* y = music->audio.getReadPointer (juce::jmin (ch, last), (int) s);
+            for (juce::int64 i = 0; i < n; ++i)
+            {
+                d += (double) (x[i] - y[i]) * (x[i] - y[i]);
+                r += (double) y[i] * y[i];
+            }
+        }
+        if (r < 2.0 * (double) n * 1.0e-6) continue;   // (silence there: proves nothing)
+        if (d / r < bestRatio) { bestRatio = d / r; best = k; }
+    }
+    // the same audio (within -15 dB) and far closer (10 dB) than at the bar it should be
+    const double here = t.diff / juce::jmax (1.0e-20, t.ref);
+    return best != 0 && bestRatio < 0.0316 && bestRatio < here * 0.1 ? best : 0;
+}
+
+juce::String KoolaidProcessor::lineUpWithProject()
+{
+    const int k = followStatus.outOfLineBars;
+    if (k == 0) return {};
+    // the same place either way. If counting bars from 1 (Cubase's usual) makes the start bar you
+    // gave right, the numbering was what was off; otherwise the start bar was
+    if (model.firstBar + k == 1 && model.clipStartBar >= 1)
+        model.firstBar = 1;
+    else
+    {
+        model.clipStartBar -= k;
+        model.firstBar = juce::jmin (model.firstBar, model.clipStartBar);
+    }
+    followStatus.outOfLineBars = 0;
+    alignVotes = 0;
+    modelChanged (false);
+    km::diag::write ("#" + juce::String (instanceId) + " lined up with the project: start bar " + juce::String (model.clipStartBar)
+                     + ", bars counted from " + juce::String (model.firstBar));
+    return "Lined up: the song starts at bar " + juce::String (model.clipStartBar)
+           + (model.firstBar == 0 ? " (bars counted from 0)" : "");
 }
 
 void KoolaidProcessor::applyMixPatches()

@@ -223,6 +223,8 @@ private:
     int lastResultVersion = -1;
     bool lastPlaying = false, lastSync = false, lastCapture = false, lastCapturing = false;
     juce::String lastFollowKey, lastTempoText;
+    int shownOutOfLine = 0;          // the out-of-line finding last asked about
+    void askToLineUp (int bars);
     double lastBpm = -1.0;
     int flashCountdown = 0;
     juce::Component::SafePointer<Btn> flashing;

@@ -55,9 +55,15 @@ For in-sync preview (and so it can tell you where to drop the export), the plug-
 
 Type the bar as your project shows it. Cubase normally counts from bar **1**. If your project counts its first bar as **0** (Cubase shows a bar 0 at the very start), type **0**, or use **Gear menu > Project's First Bar Is > 0**. Either way only the numbers change: the drop still plays at the same place.
 
+The two settings do different things:
+- **Project's First Bar Is** only changes the numbers. Nothing moves.
+- **The start bar** (the **BARS:** read-out, or **Gear menu > Clip Starts At Bar**) **moves the song**, and every transition with it. Typing 1 when the song really starts at bar 0 puts everything one bar late.
+
 **Do the numbers match?** Press play in your DAW and open the **TRANSITIONS** tab. Compare the **PLAYING** read-out at the top right with your DAW's position display:
 - Koolaid Man **one bar lower** (139.3 while Cubase shows 140.3): set **Gear menu > Project's First Bar Is > 1**.
 - Koolaid Man **one bar higher** (10.1 while Cubase shows 9.1): set it to **0**.
+
+**Out of line with your project.** With **FOLLOW MY MIX** on, Koolaid Man checks the song against what your DAW plays. If what it hears is the song one or two bars away from where it has it, it asks to **LINE IT UP**. That puts the song where your DAW plays it, and your transitions stay on the same music. Until then, it doesn't copy those bars in (they'd land a bar off).
 
 ## Changed your song? Load it again
 

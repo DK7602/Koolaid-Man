@@ -621,6 +621,11 @@ void KoolaidEditor::timerCallback()
             transitionView.repaint();
             refreshTransport();
         }
+        if (fs.outOfLineBars != 0 && fs.outOfLineSerial != shownOutOfLine)
+        {
+            shownOutOfLine = fs.outOfLineSerial;
+            askToLineUp (fs.outOfLineBars);
+        }
     }
 
     if (proc.getModel().bpm != lastBpm || proc.getModel().tempoText() != lastTempoText)
@@ -1078,6 +1083,30 @@ void KoolaidEditor::askClipBar()
         m.clipStartBar = bar;
         zoneEdited();
     });
+}
+
+void KoolaidEditor::askToLineUp (int k)
+{
+    const int n = std::abs (k);
+    const juce::String bars = juce::String (n) + (n == 1 ? " bar " : " bars ");
+    auto* aw = new juce::AlertWindow ("OUT OF LINE WITH YOUR PROJECT",
+        "Koolaid Man has your song " + bars + (k > 0 ? "later" : "earlier") + " than your DAW plays it, so your transitions play "
+        + bars + (k > 0 ? "late." : "early.") + "\n\n"
+        "(It heard this in what your DAW is playing. It happens when the song's start bar or the bar numbering "
+        "in the gear menu is off.)\n\n"
+        "LINE IT UP puts the song where your DAW plays it. Your transitions stay on the same music. Nothing changes in your DAW.",
+        juce::MessageBoxIconType::NoIcon, this);
+    aw->setLookAndFeel (&laf);
+    aw->addButton ("LINE IT UP", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    aw->addButton ("LEAVE IT", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<KoolaidEditor> self (this);
+    aw->enterModalState (true, juce::ModalCallbackFunction::create ([self] (int r)
+    {
+        if (self == nullptr || r != 1) return;
+        const auto msg = self->proc.lineUpWithProject();
+        self->refreshAll();
+        if (msg.isNotEmpty()) self->waveform.showMessage (msg, 4000);
+    }), true);
 }
 
 void KoolaidEditor::showZoneBoxes()

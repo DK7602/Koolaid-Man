@@ -812,6 +812,99 @@ public:
             q.releaseResources();
         }
 
+        // ---- FOLLOW MIX: a song that's out of line with the project is found, not copied in a bar off
+        {
+            const double bpmA = 120.0, spbA = sr * 60.0 / bpmA;
+            const int barsN = 12, n = (int) (barsN * 4 * spbA);
+            juce::AudioBuffer<float> song (2, n);
+            {
+                juce::Random rr (77);   // every beat its own hit and its own noise: no two bars alike
+                float amp = 0.5f;
+                for (int i = 0; i < n; ++i)
+                {
+                    const double ph = std::fmod (i / spbA, 1.0);
+                    if (ph * spbA < 1.0) amp = 0.2f + 0.7f * rr.nextFloat();
+                    const float hit = ph < 0.2 ? (float) (std::sin (ph * 260.0) * (1.0 - ph / 0.2)) : 0.0f;
+                    song.setSample (0, i, amp * 0.6f * hit + 0.08f * (rr.nextFloat() - 0.5f));
+                    song.setSample (1, i, amp * 0.5f * hit + 0.08f * (rr.nextFloat() - 0.5f));
+                }
+            }
+            const auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("koolaid-test-align", ".wav");
+            {
+                juce::WavAudioFormat wf;
+                std::unique_ptr<juce::OutputStream> os = f.createOutputStream();
+                auto opts = juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (32);
+                if (auto wr = wf.createWriterFor (os, opts)) wr->writeFromAudioSampleBuffer (song, 0, n);
+            }
+            KoolaidProcessor q;
+            q.setRateAndBufferSizeDetails (sr, 512);
+            q.prepareToPlay (sr, 512);
+            juce::String er;
+            q.loadAudioFile (f, 0, er);
+            auto& m = q.getModel();
+            m.bpm = bpmA;
+            m.tempoSync = false;
+            m.zoneStart = 24.0;   // a transition on bars 7-8
+            m.zoneEnd = 32.0;
+            q.modelChanged (false);
+            waitForRender (q);
+            q.setFollowMix (true);
+            FakePlayHead fph;
+            q.setPlayHead (&fph);
+            juce::MidiBuffer mb;
+            // the DAW plays the song from 'songAtBeat' (its own beats, from the project's first bar)
+            auto play = [&] (double songAtBeat)
+            {
+                juce::AudioBuffer<float> b (2, 512);
+                for (int pos = 0; pos + 512 <= n; pos += 512)
+                {
+                    fph.set (songAtBeat + pos / spbA, true, bpmA);
+                    for (int ch = 0; ch < 2; ++ch) b.copyFrom (ch, 0, song, ch, pos, 512);
+                    q.processBlock (b, mb);
+                    if ((pos / 512) % 40 == 0) pump (5);
+                }
+                fph.set (songAtBeat + n / spbA, false, bpmA);
+                q.processBlock (b, mb);
+                pump (300);
+            };
+            const auto original = m.music;
+            play (0.0);
+            check (q.getFollowStatus().outOfLineBars == 0 && m.music == original, "LINE UP: a song in line with the project: nothing to say, nothing changed");
+
+            m.firstBar = 0; m.clipStartBar = 1;   // bars counted from 0, start bar typed as 1: the song a bar late
+            q.modelChanged (false);
+            waitForRender (q);
+            const int serial = q.getFollowStatus().outOfLineSerial;
+            play (0.0);
+            check (q.getFollowStatus().outOfLineBars == 1 && q.getFollowStatus().outOfLineSerial > serial,
+                   "LINE UP: the song a bar late is heard as out of line by 1 bar (" + juce::String (q.getFollowStatus().outOfLineBars) + ")");
+            check (m.music == original && q.getFollowStatus().replay.empty(), "...and nothing was copied in a bar off, nothing asks for another play");
+            q.lineUpWithProject();
+            check (m.firstBar == 1 && m.clipStartBar == 1 && q.getFollowStatus().outOfLineBars == 0,
+                   "...LINE IT UP: bars counted from 1, the start bar you typed kept (" + juce::String (m.firstBar) + ", " + juce::String (m.clipStartBar) + ")");
+            waitForRender (q);
+            play (0.0);
+            check (q.getFollowStatus().outOfLineBars == 0 && m.music == original, "...played again: in line, nothing changed");
+
+            play (4.0);   // the song really starts at the project's second bar: Koolaid Man has it a bar early
+            check (q.getFollowStatus().outOfLineBars == -1 && m.music == original,
+                   "LINE UP: the song a bar early is heard as out of line by -1 bar (" + juce::String (q.getFollowStatus().outOfLineBars) + ")");
+            q.lineUpWithProject();
+            check (m.firstBar == 1 && m.clipStartBar == 2, "...LINE IT UP: the song moved to bar 2, bars still counted from 1 ("
+                   + juce::String (m.firstBar) + ", " + juce::String (m.clipStartBar) + ")");
+            waitForRender (q);
+            play (4.0);
+            check (q.getFollowStatus().outOfLineBars == 0 && m.music == original, "...played again: in line");
+
+            // a real mix change is still a mix change
+            for (int ch = 0; ch < 2; ++ch) song.applyGain (ch, (int) (16 * spbA), (int) (4 * spbA), 0.5f);   // bar 5 down 6 dB
+            play (4.0);
+            check (q.getFollowStatus().outOfLineBars == 0 && m.music != original, "LINE UP: a bar turned down is a mix change, not out of line");
+            q.setPlayHead (nullptr);
+            q.releaseResources();
+            f.deleteFile();
+        }
+
         // ---- COPY TO: the edited transition onto the other VERSE > DROP lines
         {
             KoolaidProcessor q;
