@@ -28,6 +28,8 @@ public:
     void tick();                              // (timer) follow the playhead while zoomed in
     std::function<void()> onEdited;           // the edited transition changed (re-render, mark the preset)
     std::function<void()> onSongChanged;      // transitions added / removed / selected: refresh everything
+    /** Ask for a line of text (title, message, starting text, what to do with it on OK). */
+    std::function<void (const juce::String&, const juce::String&, const juce::String&, std::function<void (const juce::String&)>)> onAskText;
 
     void paint (juce::Graphics&) override;
     void mouseMove (const juce::MouseEvent&) override;

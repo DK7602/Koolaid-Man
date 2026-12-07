@@ -152,6 +152,18 @@ public:
                 editor.showTab (4);
                 editor.refreshForSnapshot();
             }
+            if (args.contains ("sectionnames"))
+            {
+                // the newer part labels, and parts you named yourself
+                std::vector<km::Section> secs (4);
+                const km::SectionLabel labels[] = { km::SectionLabel::Verse, km::SectionLabel::PreChorus, km::SectionLabel::Chorus, km::SectionLabel::Bridge };
+                for (int i = 0; i < 4; ++i) { secs[(size_t) i].start = i * 8.0; secs[(size_t) i].end = (i + 1) * 8.0; secs[(size_t) i].label = labels[i]; }
+                secs[0].name = "VERSE 2";
+                proc->setSections (secs);
+                for (int i = 1; i < 4; ++i) proc->addTransitionAtSection (i);
+                editor.showTab (4);
+                editor.refreshForSnapshot();
+            }
             if (args.contains ("transzoom"))
             {
                 // the TRANSITIONS tab zoomed in on the drop: beats numbered, the scroll bar shows

@@ -7,14 +7,36 @@ namespace km
 
 juce::StringArray sectionLabelNames()
 {
-    return { "INTRO", "VERSE", "BUILD", "DROP", "BREAK", "OUTRO", "PART" };
+    return { "INTRO", "VERSE", "BUILD", "DROP", "BREAK", "OUTRO", "PART",
+             "CHORUS", "PRE-CHORUS", "HOOK", "BRIDGE", "INTERLUDE", "SOLO" };
+}
+
+const std::vector<SectionLabel>& sectionLabelMenuOrder()
+{
+    static const std::vector<SectionLabel> order {
+        SectionLabel::Intro, SectionLabel::Verse, SectionLabel::PreChorus, SectionLabel::Chorus, SectionLabel::Hook,
+        SectionLabel::Build, SectionLabel::Drop, SectionLabel::Bridge, SectionLabel::Break, SectionLabel::Interlude,
+        SectionLabel::Solo, SectionLabel::Outro, SectionLabel::Part };
+    return order;
+}
+
+bool isPeakSection (SectionLabel l) noexcept
+{
+    return l == SectionLabel::Drop || l == SectionLabel::Chorus || l == SectionLabel::Hook;
+}
+
+juce::String sectionDisplayName (const Section& s)
+{
+    if (s.name.isNotEmpty()) return s.name;
+    const auto names = sectionLabelNames();
+    return names[juce::jlimit (0, numSectionLabels - 1, (int) s.label)];
 }
 
 TransitionKind suggestTransitionKind (const Section& from, const Section& to)
 {
     const float rise = to.energyDb - from.energyDb;
-    if (to.label == SectionLabel::Drop && from.label != SectionLabel::Drop) return TransitionKind::Up;
-    if (from.label == SectionLabel::Drop && to.label != SectionLabel::Drop) return TransitionKind::Down;
+    if (isPeakSection (to.label) && ! isPeakSection (from.label)) return TransitionKind::Up;
+    if (isPeakSection (from.label) && ! isPeakSection (to.label)) return TransitionKind::Down;
     if (rise > 2.0f) return TransitionKind::Up;
     if (rise < -2.0f) return TransitionKind::Down;
     return TransitionKind::Switch;

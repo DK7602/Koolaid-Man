@@ -1564,6 +1564,31 @@ public:
                 const auto back = q3.getSections();
                 check (q3.areSectionsEdited() && back.size() == 3 && back[2].label == km::SectionLabel::Drop && back[1].start == 18.0,
                        "corrected section map saved with the project");
+
+                // the newer labels and your own names: saved, shown, and used for UP / DOWN
+                {
+                    auto named = q.getSections();
+                    named[0].label = km::SectionLabel::Verse;  named[0].name = "VERSE 2";
+                    named[1].label = km::SectionLabel::PreChorus;
+                    named[2].label = km::SectionLabel::Chorus;
+                    q.setSections (named);
+                    juce::MemoryBlock nb;
+                    q.getStateInformation (nb);
+                    KoolaidProcessor q4;
+                    q4.setRateAndBufferSizeDetails (sr, 512);
+                    q4.prepareToPlay (sr, 512);
+                    q4.setStateInformation (nb.getData(), (int) nb.getSize());
+                    const auto nback = q4.getSections();
+                    check (nback.size() == 3 && nback[0].name == "VERSE 2" && km::sectionDisplayName (nback[0]) == "VERSE 2"
+                               && nback[1].label == km::SectionLabel::PreChorus && km::sectionDisplayName (nback[1]) == "PRE-CHORUS"
+                               && nback[2].label == km::SectionLabel::Chorus,
+                           "parts can be CHORUS, PRE-CHORUS, BRIDGE... or named yourself (VERSE 2), saved with the project");
+                    km::Section bridge = nback[2];
+                    bridge.label = km::SectionLabel::Bridge;
+                    check (km::suggestTransitionKind (nback[1], nback[2]) == km::TransitionKind::Up
+                               && km::suggestTransitionKind (nback[2], bridge) == km::TransitionKind::Down,
+                           "...a CHORUS counts as a peak: into it goes UP, out of it DOWN");
+                }
                 q.resetSections();
                 waitForRender (q);
                 check (! q.areSectionsEdited(), "section map reset to what the audio says (" + juce::String ((int) q.getSections().size()) + " parts)");

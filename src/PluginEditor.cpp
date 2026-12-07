@@ -288,6 +288,11 @@ KoolaidEditor::KoolaidEditor (KoolaidProcessor& p) : AudioProcessorEditor (p), p
         lengthBox.setText (km::formatLength (proc.getModel().zoneEnd - proc.getModel().zoneStart, proc.getModel().beatsPerBar()));
         dropAtBox.setText (km::formatBarPosition (proc.getModel().zoneEnd, proc.getModel()));
     };
+    transitionView.onAskText = [this] (const juce::String& title, const juce::String& msg, const juce::String& initial,
+                                       std::function<void (const juce::String&)> onOk)
+    {
+        askNumber (title, msg, initial, std::move (onOk));
+    };
     transitionView.onSongChanged = [this]
     {
         if (! proc.getModel().moves.empty()) stack.select (proc.getModel().moves.front().uid);

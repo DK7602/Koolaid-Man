@@ -250,17 +250,25 @@ juce::String keyShortName (int tonic, bool minor);     // "F#m"
 double pitchClassHz (int tonic, double lowHz);
 
 /** SECTION MAP: the song's parts, found from the audio (bar-aligned). */
-enum class SectionLabel : int { Intro = 0, Verse, Build, Drop, Break, Outro, Part };
-constexpr int numSectionLabels = 7;
+// (new labels go on the end: projects store the number)
+enum class SectionLabel : int { Intro = 0, Verse, Build, Drop, Break, Outro, Part, Chorus, PreChorus, Hook, Bridge, Interlude, Solo };
+constexpr int numSectionLabels = 13;
 juce::StringArray sectionLabelNames();     // "INTRO", "VERSE", ...
+/** The labels in the order they're offered (roughly the order they come in a song). */
+const std::vector<SectionLabel>& sectionLabelMenuOrder();
+/** Where a song peaks (DROP, CHORUS, HOOK): a transition into one goes UP, out of one DOWN. */
+bool isPeakSection (SectionLabel) noexcept;
 
 struct Section
 {
     double start = 0.0, end = 0.0;   // beats from clip start
     SectionLabel label = SectionLabel::Part;
+    juce::String name;               // your own name for it ("VERSE 2"); empty: the label's
     float energyDb = -100.0f;        // loudness (RMS, dB)
     float density = 0.0f;            // drum hits per bar
 };
+/** What a part is called on screen: your name for it, or its label. */
+juce::String sectionDisplayName (const Section&);
 
 /** What a transition from one section to the next most likely is (by the energy change). */
 TransitionKind suggestTransitionKind (const Section& from, const Section& to);

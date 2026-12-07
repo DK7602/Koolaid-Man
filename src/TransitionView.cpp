@@ -18,6 +18,12 @@ namespace
             case km::SectionLabel::Drop:  return juce::Colour (0xffff2d9b);
             case km::SectionLabel::Break: return juce::Colour (0xff3d7dff);
             case km::SectionLabel::Outro: return juce::Colour (0xff6d5fa8);
+            case km::SectionLabel::Chorus:    return juce::Colour (0xffff6a3d);
+            case km::SectionLabel::PreChorus: return juce::Colour (0xffd9a21b);
+            case km::SectionLabel::Hook:      return juce::Colour (0xffe0407a);
+            case km::SectionLabel::Bridge:    return juce::Colour (0xff3fbf6a);
+            case km::SectionLabel::Interlude: return juce::Colour (0xff4f8fd0);
+            case km::SectionLabel::Solo:      return juce::Colour (0xffa65be0);
             case km::SectionLabel::Part:  break;
         }
         return juce::Colour (0xff6a6680);
@@ -39,10 +45,6 @@ namespace
         g.fillPath (p);
     }
 
-    juce::String kindVerb (km::TransitionKind k)
-    {
-        return k == km::TransitionKind::Up ? "UP INTO" : (k == km::TransitionKind::Down ? "DOWN AT" : "SWITCH AT");
-    }
 }
 
 TransitionView::TransitionView (KoolaidProcessor& p) : proc (p)
@@ -314,7 +316,7 @@ void TransitionView::paint (juce::Graphics& g)
         g.fillRoundedRectangle (r, 4.0f);
         g.setColour (c.brighter (0.4f).withAlpha (0.9f));
         g.drawRoundedRectangle (r.reduced (0.5f), 4.0f, 1.0f);
-        const juce::String name = (proc.areSectionsManual() && sections.size() == 1) ? juce::String() : km::sectionLabelNames()[(int) s.label];
+        const juce::String name = (proc.areSectionsManual() && sections.size() == 1 && s.name.isEmpty()) ? juce::String() : km::sectionDisplayName (s);
         const auto f = sk.bold (14.5f);
         const auto vis = r.getIntersection (strip);   // (zoomed in: the name sits in the part you can see)
         if (vis.getWidth() > juce::GlyphArrangement::getStringWidth (f, name) + 8.0f)
@@ -387,8 +389,9 @@ void TransitionView::paint (juce::Graphics& g)
         // FOLLOW MIX: its bars changed while it played - play it once more to hear the new mix
         const auto& replay = proc.getFollowStatus().replay;
         const bool stale = proc.isFollowingMix() && std::find (replay.begin(), replay.end(), t.id) != replay.end();
-        const juce::String label = transitionKindShort (t.kind) + " " + juce::String (m.clipStartBar + (int) std::floor (t.zoneEnd / bpb + 1.0e-6)) + ".1"
-                                 + (stale ? "  PLAY AGAIN" : "");
+        // where it starts > where it lands (the drop)
+        const juce::String label = transitionKindShort (t.kind) + " " + km::formatBarPosition (t.zoneStart, m, false)
+                                 + " > " + km::formatBarPosition (t.zoneEnd, m, false) + (stale ? "  PLAY AGAIN" : "");
         const auto f = sk.bold (14.0f);
         const float cw = juce::GlyphArrangement::getStringWidth (f, label) + 30.0f;
         juce::Rectangle<float> chip (juce::jmax (song.getX(), x1 - cw * 0.5f), songTop + 3.0f, cw, 18.0f);
@@ -540,8 +543,9 @@ void TransitionView::paint (juce::Graphics& g)
         g.setColour (col::hotPink.withAlpha (0.8f));
         g.drawRoundedRectangle (r.reduced (0.5f), 7.0f, 1.2f);
         drawKindIcon (g, m.kind, { r.getX() + 10.0f, r.getCentreY() - 5.0f, 13.0f, 10.0f }, col::hotPink);
-        const juce::String txt = juce::String (idx + 1) + " / " + juce::String (n) + "   " + kindVerb (m.kind) + " "
-                               + km::formatBarPosition (m.zoneEnd, m, false);
+        // starts > lands (the kind is the icon, and in the KIND box)
+        const juce::String txt = juce::String (idx + 1) + " / " + juce::String (n) + "   " + km::formatBarPosition (m.zoneStart, m, false)
+                               + "  >  " + km::formatBarPosition (m.zoneEnd, m, false);
         // (always light-on-dark, whatever the theme)
         drawShadowText (g, txt, r.withTrimmedLeft (30.0f).withTrimmedRight (6.0f), sk.bold (15.5f), juce::Justification::centredLeft,
                         juce::Colour (0xfff7f3ff), juce::Colour (0x8c000000));
@@ -620,7 +624,7 @@ void TransitionView::mouseMove (const juce::MouseEvent& e)
     switch (h.kind)
     {
         case Hit::sectionLine: tip = "Click: put a transition on this line. Drag: move the line."; break;
-        case Hit::section:     tip = "Click: rename this part, or split it"; break;
+        case Hit::section:     tip = "Click: say what this part is (CHORUS, BRIDGE, HOOK...), give it your own name, or split it"; break;
         case Hit::transition:  tip = h.index == proc.getModel().transitionId ? "The transition you're editing (its moves are in the stack below). Double-click: zoom to it"
                                                                             : "Click to edit this transition. Double-click: zoom to it"; break;
         case Hit::outStart:    tip = "Drag: where the OUT part starts (the end of the old section)"; break;
@@ -631,7 +635,7 @@ void TransitionView::mouseMove (const juce::MouseEvent& e)
         case Hit::control:
         {
             static const char* tips[numControls] = { "Add a transition: on the section lines, or wherever you click on the song",
-                                                     "Edit the previous transition", "The transition you're editing", "Edit the next transition",
+                                                     "Edit the previous transition", "The transition you're editing: where it starts > where it lands (the drop)", "Edit the next transition",
                                                      "Up (build into), Down (break out) or Switch (same energy)",
                                                      "How far into the new section the IN moves reach",
                                                      "51 ready-made transitions in 14 genres, an Up, a Down and a Switch for each",
@@ -854,7 +858,7 @@ void TransitionView::showLineMenu (int line)
     const auto& m = proc.getModel();
     const auto names = km::sectionLabelNames();
     juce::PopupMenu menu;
-    menu.addSectionHeader ("BAR " + km::formatBarPosition (at, m, false) + ":  " + names[(int) a.label] + "  >  " + names[(int) b.label]);
+    menu.addSectionHeader ("BAR " + km::formatBarPosition (at, m, false) + ":  " + km::sectionDisplayName (a) + "  >  " + km::sectionDisplayName (b));
     int existing = 0;
     for (auto& t : transitions) if (std::abs (t.zoneEnd - at) < 0.5) existing = t.id;
     if (existing != 0)
@@ -895,9 +899,13 @@ void TransitionView::showSectionMenu (int section, double atBeat)
     const double bar = m.beatsPerBar();
     const double splitAt = std::round (atBeat / bar) * bar;
     juce::PopupMenu menu;
-    menu.addSectionHeader ("THIS PART IS...");
-    for (int i = 0; i < km::numSectionLabels; ++i)
-        menu.addItem (100 + i, names[i], true, (int) s.label == i);
+    menu.addSectionHeader ("BAR " + km::formatBarPosition (s.start, m, false) + " - " + km::sectionDisplayName (s) + ": THIS PART IS...");
+    for (auto l : km::sectionLabelMenuOrder())
+        menu.addItem (100 + (int) l, names[(int) l], true, s.label == l && s.name.isEmpty());
+    menu.addSeparator();
+    menu.addItem (2, s.name.isNotEmpty() ? "Rename It... (now \"" + s.name + "\")" : "Name It Yourself... (e.g. VERSE 2, BEAT SWITCH)");
+    if (s.name.isNotEmpty())
+        menu.addItem (3, "Use The Label Again (" + names[(int) s.label] + ")");
     menu.addSeparator();
     const bool canSplit = splitAt >= s.start + bar - 1.0e-6 && splitAt <= s.end - bar + 1.0e-6;
     menu.addItem (1, "Split it at bar " + km::formatBarPosition (splitAt, m, false), canSplit);
@@ -905,7 +913,28 @@ void TransitionView::showSectionMenu (int section, double atBeat)
     {
         auto secs = sections;
         if (section >= (int) secs.size()) return;
-        if (r >= 100) secs[(size_t) section].label = (km::SectionLabel) (r - 100);
+        if (r == 2)
+        {
+            if (! onAskText) return;
+            const double at = secs[(size_t) section].start;
+            onAskText ("NAME THIS PART", "What should this part be called? (e.g. VERSE 2, HOOK, BEAT SWITCH)",
+                       secs[(size_t) section].name.isNotEmpty() ? secs[(size_t) section].name : km::sectionDisplayName (secs[(size_t) section]),
+                       [this, at] (const juce::String& text)
+            {
+                auto now = proc.getSections();   // (the map as it is when you press OK)
+                for (auto& x : now)
+                    if (std::abs (x.start - at) < 1.0e-6)
+                    {
+                        auto name = text.trim().toUpperCase().substring (0, 32);
+                        x.name = name == km::sectionLabelNames()[(int) x.label] ? juce::String() : name;
+                    }
+                proc.setSections (now);
+                songChanged();
+            });
+            return;
+        }
+        if (r == 3) secs[(size_t) section].name = {};
+        else if (r >= 100) { secs[(size_t) section].label = (km::SectionLabel) (r - 100); secs[(size_t) section].name = {}; }
         else if (r == 1)
         {
             km::Section add = secs[(size_t) section];
@@ -1031,7 +1060,7 @@ void TransitionView::showAddMenu()
         for (auto& t : transitions) taken |= std::abs (t.zoneEnd - s.start) < 0.5;
         const auto kind = km::suggestTransitionKind (sections[(size_t) i - 1], s);
         lines.addItem (100 + i, "Bar " + km::formatBarPosition (s.start, proc.getModel(), false) + ": "
-                       + km::sectionLabelNames()[(int) sections[(size_t) i - 1].label] + " > " + km::sectionLabelNames()[(int) s.label]
+                       + km::sectionDisplayName (sections[(size_t) i - 1]) + " > " + km::sectionDisplayName (s)
                        + "  (" + km::transitionKindShort (kind) + ")", ! taken);
     }
     menu.addSubMenu ("On a section line", lines, sections.size() > 1);

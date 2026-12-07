@@ -1701,6 +1701,7 @@ void KoolaidProcessor::getStateInformation (juce::MemoryBlock& destData)
             c.setProperty ("start", x.start, nullptr);
             c.setProperty ("end", x.end, nullptr);
             c.setProperty ("label", (int) x.label, nullptr);
+            if (x.name.isNotEmpty()) c.setProperty ("name", x.name, nullptr);
             c.setProperty ("energy", x.energyDb, nullptr);
             sc.appendChild (c, nullptr);
         }
@@ -1875,6 +1876,7 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
                 x.start = c.getProperty ("start", 0.0);
                 x.end = c.getProperty ("end", 0.0);
                 x.label = (SectionLabel) juce::jlimit (0, numSectionLabels - 1, (int) c.getProperty ("label", (int) SectionLabel::Part));
+                x.name = c.getProperty ("name", juce::String()).toString().trim().substring (0, 32);
                 x.energyDb = (float) c.getProperty ("energy", -100.0f);
                 if (std::isfinite (x.start) && std::isfinite (x.end)) userSections.push_back (x);
             }
