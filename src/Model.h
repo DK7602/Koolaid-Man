@@ -401,6 +401,17 @@ private:
     double anchorPpq = 0.0, anchorBpm = 0.0, sinceAnchor = 0.0;   // where the transport last ran evenly
     double pendingAt = -1.0, pendingFrom = 0.0, pendingTo = 0.0, pendingAfter = 0.0;
     int evenSince = 0;
+    // Earlier places it ran evenly (one every 50 ms or so, since the last change, at most about
+    // 1.5 s back). A change is measured from the oldest: a DAW can report a change late and run
+    // on at the old tempo for a moment before putting its position right (Cubase does), and
+    // only the time from well before the change to well after it tells where it really is.
+    struct Anchor { double ppq = 0.0, bpm = 0.0, at = 0.0; };
+    static constexpr int ringSize = 32;
+    std::array<Anchor, ringSize> ring {};
+    int ringStart = 0, ringCount = 0;
+    double clock = 0.0;   // seconds played since start()
+    void remember (double ppq, double bpm) noexcept;
+    void forgetEarlier() noexcept { ringStart = ringCount = 0; }
 };
 
 /** What one stretch of playback heard of the DAW's tempo track: from beat 'from' to 'to', starting at

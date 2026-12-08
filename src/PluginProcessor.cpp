@@ -668,6 +668,17 @@ bool KoolaidProcessor::applyHeardTempo (const km::TempoPass& hostPass)
     p.from -= startPpq;
     p.to -= startPpq;
     for (auto& c : p.changes) c.beat -= startPpq;
+    // a change the DAW reports somewhere the song's audio says it isn't goes where it is (see
+    // healTempoChange). Heard from before where it really is, the stretch is the old tempo up to it.
+    for (auto& c : p.changes)
+        for (const auto& f : tempoFixes)
+            if (std::abs (c.beat - f.reported) <= 0.05 && std::abs (c.bpm - f.bpm) < 1.0e-6)   // (moved in the DAW: that's new)
+            {
+                c.beat = f.fixed;
+                if (p.from > f.fixed - 1.0e-3) p.from = f.fixed - 1.0e-3;
+                break;
+            }
+    std::stable_sort (p.changes.begin(), p.changes.end(), [] (const km::TempoChange& a, const km::TempoChange& b) { return a.beat < b.beat; });
     return km::mergeTempoPass (model.bpm, model.tempoChanges, p, model.clipLengthBeats());
 }
 
@@ -715,12 +726,14 @@ void KoolaidProcessor::learnTempo()
     if (stoppedAt.has_value() && ! hostPlaying.load())
     {
         const double startPpq = (model.clipStartBar - model.firstBar) * model.beatsPerBar();
-        changed = km::mergeTempoPoint (model.bpm, model.tempoChanges, stoppedAt->first - startPpq, stoppedAt->second) || changed;
+        const double at = stoppedAt->first - startPpq;
+        if (! nearTempoFix (at, 0.1))   // (between where the DAW says a change is and where it is)
+            changed = km::mergeTempoPoint (model.bpm, model.tempoChanges, at, stoppedAt->second) || changed;
     }
     if (changed)
     {
         if (model.hasTempoChanges())
-            km::diag::write ("#" + juce::String (instanceId) + " tempo map from the DAW: " + model.tempoText()
+            km::diag::write ("#" + juce::String (instanceId) + " tempo map from the DAW: " + tempoMapText()
                              + " (" + juce::String ((int) model.tempoChanges.size()) + " change(s))");
         modelChanged (false);
     }
@@ -787,7 +800,7 @@ void KoolaidProcessor::recordTape (const juce::AudioBuffer<float>& buffer, const
         }
     }
     const auto h = tapeHeadFifo.write (1);
-    tapeHeads[(size_t) (h.blockSize1 > 0 ? h.startIndex1 : h.startIndex2)] = { first, n };
+    tapeHeads[(size_t) (h.blockSize1 > 0 ? h.startIndex1 : h.startIndex2)] = { first, n, r.requestId };
 }
 
 void KoolaidProcessor::takeInMix()
@@ -865,7 +878,9 @@ void KoolaidProcessor::takeInMix()
                 if (rd.blockSize2 > 0) tapeScratch.copyFrom (ch, rd.blockSize1, tapeAudio, ch, rd.startIndex2, rd.blockSize2);
             }
         }
+        if (takesStale) { takes.clear(); takesStale = false; }
         if (! use) continue;
+        if (head.requestId < tapeMinRequest) { tapeNext = -1; continue; }   // (placed by a tempo map that was put right since)
         if (tapeNext >= 0 && std::abs (head.pos - tapeNext) <= 2)
             head.pos = tapeNext;   // (a sample of rounding in the host's position: it's still one stretch)
         const bool fresh = tapeNext < 0 || head.pos != tapeNext;
@@ -962,7 +977,10 @@ void KoolaidProcessor::takeInMix()
     if (! readyPatches.empty() && (! hostPlaying.load() || now - lastPatchMs > 1500 || readyPatches.size() > 16))
         applyMixPatches();
     if (hostPlaying.load())
+    {
+        if (! passPlaying) lineUpThisPlay = lineUpHeldBack = false;
         passPlaying = true;
+    }
     else if (passPlaying)
     {
         passPlaying = false;
@@ -980,6 +998,7 @@ namespace
 
 void KoolaidProcessor::evaluateTake (BarTake& t)
 {
+    if (takesStale) return;   // (placed by a tempo map that was just put right)
     const juce::int64 n = t.to - t.from;
     const auto music = model.music;
     if (n <= 0 || music == nullptr) return;
@@ -1003,6 +1022,7 @@ void KoolaidProcessor::evaluateTake (BarTake& t)
         {
             clearOutOfLine();
             releaseHeld();
+            noteInLine (t.from, t.to);
         }
         judgeTake (t, false);
         return;
@@ -1042,6 +1062,8 @@ void KoolaidProcessor::evaluateTake (BarTake& t)
             ++pass.unsure;   // (nothing like it anywhere, between bars that look out of line)
             return;
         }
+        if (look.here >= 0.5)
+            noteInLine (t.from, t.to);   // (the song's audio, right here and not clearly anywhere else)
     }
     releaseHeld();
     judgeTake (t, true);
@@ -1313,7 +1335,8 @@ void KoolaidProcessor::decideRun (bool passEnded)
     }
     if (all)
     {
-        flagOutOfLine (lastTake, place.first);
+        if (! healTempoChange (heldTakes.front(), lastTake, place.first))
+            flagOutOfLine (heldTakes.front(), lastTake, place.first);
         pass.shifted += count;
         forget();
         return;
@@ -1338,10 +1361,10 @@ void KoolaidProcessor::releaseHeld()
         judgeTake (t, true);
 }
 
-void KoolaidProcessor::flagOutOfLine (const BarTake& t, int lag)
+std::pair<int, juce::int64> KoolaidProcessor::offsetOf (const BarTake& t, int lag) const
 {
     const auto music = model.music;
-    if (music == nullptr) return;
+    if (music == nullptr) return { 0, 0 };
     const double sr = music->sampleRate, bpb = model.beatsPerBar();
     const double b0 = model.sampleToBeat ((double) t.from, sr);
     const juce::int64 to = t.from + lag;
@@ -1351,8 +1374,37 @@ void KoolaidProcessor::flagOutOfLine (const BarTake& t, int lag)
     const int k = (int) std::lround (d / bpb);
     juce::int64 rest = to - (juce::int64) std::llround (model.beatToSample (b0 + k * bpb, sr));
     if (std::abs (rest) <= 2) rest = 0;   // (a sample of rounding)
+    return { k, rest };
+}
+
+void KoolaidProcessor::flagOutOfLine (const BarTake& first, const BarTake& t, int lag)
+{
+    const auto music = model.music;
+    if (music == nullptr) return;
+    const double sr = music->sampleRate, bpb = model.beatsPerBar();
+    const double b0 = model.sampleToBeat ((double) t.from, sr);
+    const juce::int64 to = t.from + lag;
+    const auto [k, rest] = offsetOf (t, lag);
     if (followStatus.isOutOfLine() && followStatus.outOfLineBars == k && std::abs (followStatus.outOfLineSamples - rest) <= 2)
         return;   // (already said)
+    // LINE IT UP moves the whole song. Once it has in this play, or when this would only move it
+    // back again, part of the song is in line and part isn't: moving all of it can't help, and
+    // asking again and again doesn't either
+    // (the bars LINE IT UP was found from are in line since: these are other bars)
+    const bool elsewhere = lastLineUpTo <= lastLineUpFrom || first.from >= lastLineUpTo || t.to <= lastLineUpFrom;
+    const bool undoesLast = k == 0 && lastLineUpShift != 0 && std::abs (rest + lastLineUpShift) <= 3 && elsewhere;
+    if (lineUpThisPlay || undoesLast)
+    {
+        if (! lineUpHeldBack)
+            km::diag::write ("#" + juce::String (instanceId) + " FOLLOW MIX: what comes in at " + km::formatBarPosition (b0, model, false)
+                             + " is " + juce::String (k) + " bar(s) and " + juce::String (rest) + " samples later in Koolaid Man's copy; "
+                             + (undoesLast ? "that would undo the last LINE IT UP" : "LINE IT UP was used in this play already")
+                             + ", so it isn't offered (part of the song is in line and part isn't; tempo map " + tempoMapText() + ")");
+        lineUpHeldBack = true;
+        return;
+    }
+    flaggedFrom = first.from;
+    flaggedTo = t.to;
     followStatus.outOfLineBars = k;
     followStatus.outOfLineSamples = rest;
     followStatus.outOfLineSeconds = (double) rest / sr;
@@ -1362,7 +1414,155 @@ void KoolaidProcessor::flagOutOfLine (const BarTake& t, int lag)
                      + km::formatBarPosition (b0, model, false) + " is " + juce::String (k) + " bar(s) and "
                      + juce::String (rest) + " samples (" + juce::String (followStatus.outOfLineBeats, 3) + " beats, "
                      + juce::String (1000.0 * followStatus.outOfLineSeconds, 1) + " ms) later in Koolaid Man's copy"
-                     + " (start bar " + juce::String (model.clipStartBar) + ", bars counted from " + juce::String (model.firstBar) + ")");
+                     + " (start bar " + juce::String (model.clipStartBar) + ", bars counted from " + juce::String (model.firstBar)
+                     + ", tempo map " + tempoMapText() + ")");
+}
+
+//------------------------------------------------------------------------------ in line / tempo fixes
+void KoolaidProcessor::keepInLineCurrent()
+{
+    const auto music = model.music;
+    const juce::uint64 lineage = music != nullptr ? music->lineage : 0;
+    const int offset = model.clipStartBar - model.firstBar;
+    if (lineage == inLineLineage && offset == inLineOffset && model.bpm == inLineBpm && model.tempoChanges == inLineMap)
+        return;
+    inLineBars.clear();
+    inLineLineage = lineage;
+    inLineOffset = offset;
+    inLineBpm = model.bpm;
+    inLineMap = model.tempoChanges;
+}
+
+void KoolaidProcessor::noteInLine (juce::int64 from, juce::int64 to)
+{
+    keepInLineCurrent();
+    if (to > from) km::addSpan (inLineBars, from, to);
+}
+
+void KoolaidProcessor::setInLine (km::Spans spans)
+{
+    inLineLineage = ~(juce::uint64) 0;   // (forget the old ones: these are against the copy and map as they are now)
+    keepInLineCurrent();
+    for (const auto& [a, b] : spans)
+        if (b > a) km::addSpan (inLineBars, a, b);
+}
+
+bool KoolaidProcessor::nearTempoFix (double beat, double margin) const
+{
+    for (const auto& f : tempoFixes)
+        if (beat >= juce::jmin (f.reported, f.fixed) - margin && beat <= juce::jmax (f.reported, f.fixed) + margin)
+            return true;
+    return false;
+}
+
+juce::String KoolaidProcessor::tempoMapText() const
+{
+    auto txt = [] (double v) { return juce::String (v, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd ("."); };
+    juce::String s = txt (model.bpm);
+    for (const auto& c : model.tempoChanges)
+        s << ", " << txt (c.bpm) << " from " << km::formatBarPosition (c.beat, model, true)
+          << " (beat " << juce::String (c.beat, 4).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") << ")";
+    return s;
+}
+
+bool KoolaidProcessor::healTempoChange (const BarTake& first, const BarTake& last, int lag)
+{
+    const auto music = model.music;
+    if (music == nullptr || model.tempoChanges.empty()) return false;
+    const auto [k, rest] = offsetOf (last, lag);
+    if (k != 0 || rest == 0) return false;
+    keepInLineCurrent();
+    if (inLineBars.empty()) return false;
+    const double sr = music->sampleRate;
+    const double r0 = model.sampleToBeat ((double) first.from, sr), r1 = model.sampleToBeat ((double) last.to, sr);
+    const auto& tc = model.tempoChanges;
+    for (size_t i = 0; i < tc.size(); ++i)
+    {
+        const double c = tc[i].beat;
+        const double prev = i > 0 ? tc[i - 1].beat : 0.0;
+        const double next = i + 1 < tc.size() ? tc[i + 1].beat : std::numeric_limits<double>::max();
+        // the bars that are off: after this change (and before the next), or before the first
+        // change (then the song's audio moves too, as LINE IT UP would, and the change with it)
+        const bool offAfter = r0 >= c - 1.0e-6 && r1 <= next + 1.0e-6;
+        const bool offBefore = i == 0 && r1 <= c + 1.0e-6;
+        if (! offAfter && ! offBefore) continue;
+        const double sa = 60.0 / (i > 0 ? tc[i - 1].bpm : model.bpm), sb = 60.0 / tc[i].bpm;   // seconds per beat
+        if (std::abs (sa - sb) < 1.0e-6) return false;
+        // moving a change by d beats moves everything after it by d * (sa - sb) seconds
+        const juce::int64 shift = offBefore ? rest : 0;
+        const double d = (offBefore ? (double) -rest : (double) rest) / ((sa - sb) * sr);
+        if (! std::isfinite (d) || std::abs (d) > 1.0) return false;
+        double nc = c + d;
+        const double q = std::round (nc * 4.0) / 4.0;   // (on the sixteenth grid, where DAWs put them)
+        if (std::abs (q - nc) < 0.003) nc = q;
+        if (nc <= prev + 0.25 || nc >= next - 0.25 || nc <= 0.0) return false;
+        const double lo = juce::jmin (c, nc), hi = juce::jmax (c, nc);
+        // the bars on each side stay on their side of it, wherever it goes
+        if (offAfter ? r0 < hi - 1.0e-6 : r1 > lo + 1.0e-6) return false;
+        km::Spans proof;
+        for (const auto& [a, b] : inLineBars)
+        {
+            const double x0 = model.sampleToBeat ((double) a, sr), x1 = model.sampleToBeat ((double) b, sr);
+            if (offAfter ? (x0 >= prev - 1.0e-6 && x1 <= lo + 1.0e-6) : (x0 >= hi - 1.0e-6 && x1 <= next + 1.0e-6))
+                proof.push_back ({ a, b });
+        }
+        // (enough of it: a bar and a half at least)
+        juce::int64 proofLen = 0;
+        for (const auto& [a, b] : proof) proofLen += b - a;
+        if ((double) proofLen < 1.5 * model.beatsPerBar() * model.samplesPerBeatAt (offAfter ? lo : hi, sr)) return false;
+        // never straight back to where the DAW reports it (that was where it was off)
+        for (const auto& f : tempoFixes)
+            if (std::abs (f.fixed - c) < 1.0e-6 && std::abs (nc - f.reported) < 0.01) return false;
+
+        const double old = c;
+        const double newBpm = tc[i].bpm;
+        // in line once it's moved: the bars that were off, and the ones that proved it (before the
+        // change they don't move; after it, with the song's audio moved, they're in line again)
+        km::Spans now;
+        if (offAfter)
+        {
+            for (const auto& [a, b] : inLineBars)
+                if (model.sampleToBeat ((double) b, sr) <= lo + 1.0e-6) now.push_back ({ a, b });
+        }
+        else
+            now = proof;
+        now.push_back ({ first.from, last.to });
+        if (shift != 0)
+            shiftSong (shift);   // (the same as LINE IT UP)
+        model.tempoChanges[i].beat = nc;
+        // the DAW will go on reporting it where it did: it goes here instead (see applyHeardTempo)
+        double reported = old;
+        for (auto it = tempoFixes.begin(); it != tempoFixes.end();)
+        {
+            if (std::abs (it->fixed - old) < 1.0e-6 && std::abs (it->bpm - newBpm) < 1.0e-6)
+            {
+                reported = it->reported;
+                it = tempoFixes.erase (it);
+            }
+            else
+                ++it;
+        }
+        tempoFixes.push_back ({ reported, nc, newBpm });
+        followStatus.outOfLineBars = 0;
+        followStatus.outOfLineSamples = 0;
+        followStatus.outOfLineSeconds = followStatus.outOfLineBeats = 0.0;
+        km::diag::write ("#" + juce::String (instanceId) + " FOLLOW MIX: the song is in line on one side of the tempo change at "
+                         + km::formatBarPosition (old, model, true) + " and " + juce::String (rest) + " samples off "
+                         + (offAfter ? "after" : "before") + " it: the change is really "
+                         + juce::String (std::abs (nc - old), 4) + " beats " + (nc < old ? "earlier" : "later")
+                         + ", at " + km::formatBarPosition (nc, model, true)
+                         + (shift != 0 ? ", and the song's audio moved " + juce::String (-shift) + " samples" : juce::String())
+                         + ". Put right, no LINE IT UP needed (the DAW reports it at "
+                         + km::formatBarPosition (reported, model, true) + "). Tempo map " + tempoMapText());
+        modelChanged (false);
+        setInLine (now);
+        // what's still on its way in was placed by the old map (the bars being taken in are
+        // dropped by takeInMix: this runs while it goes through them)
+        tapeMinRequest = lastRequestId;
+        takesStale = true;
+        return true;
+    }
+    return false;
 }
 
 void KoolaidProcessor::clearOutOfLine()
@@ -1426,6 +1626,15 @@ juce::String KoolaidProcessor::lineUpWithProject()
     }
     if (r != 0)
         shiftSong (r);   // the transitions stay on the same bars, the song's audio moves under them
+    lastLineUpShift = r;
+    lastLineUpFrom = k == 0 ? flaggedFrom : -1;
+    lastLineUpTo = k == 0 ? flaggedTo : -1;
+    if (hostPlaying.load()) lineUpThisPlay = true;
+    // the bars it was found from are in line now: if bars elsewhere turn out not to be, a tempo
+    // change between them is in the wrong place (see healTempoChange)
+    if (k == 0 && flaggedTo > flaggedFrom)
+        setInLine ({ { flaggedFrom, flaggedTo } });
+    flaggedFrom = flaggedTo = -1;
     followStatus.outOfLineBars = 0;
     followStatus.outOfLineSamples = 0;
     followStatus.outOfLineSeconds = followStatus.outOfLineBeats = 0.0;
@@ -1658,6 +1867,50 @@ void KoolaidProcessor::finishCapture()
     }
     captureDone.store (false);
 
+    // A song is loaded and the capture starts inside it: the bars captured go into it, in their
+    // place, and everything else stays (the rest of the song, its parts, tempo map, start bar and
+    // transitions). Only a capture from the song's start bar or before replaces the song.
+    if (s != nullptr && settings.activeTab != 1 && model.music != nullptr && musicSource != nullptr
+        && captureStartBar.load() > model.clipStartBar && std::abs (s->sampleRate - model.music->sampleRate) < 0.5)
+    {
+        const auto old = model.music;
+        const double sr = old->sampleRate;
+        const juce::int64 len = old->audio.getNumSamples();
+        const auto at = (juce::int64) std::llround (model.beatToSample ((captureStartBar.load() - model.clipStartBar) * model.beatsPerBar(), sr));
+        if (at >= 0 && at < len)
+        {
+            const int n = s->audio.getNumSamples();
+            const juce::int64 newLen = juce::jmax (len, at + n);
+            auto clip = std::make_shared<ClipData> (*old);   // (a copy: renders still playing keep the old one)
+            if (clip->lineage == 0) clip->lineage = newClipLineage();
+            clip->version = old->version + 1;
+            if (newLen > len)
+                clip->audio.setSize (clip->audio.getNumChannels(), (int) newLen, true, true);
+            for (int ch = 0; ch < clip->audio.getNumChannels(); ++ch)
+                clip->audio.copyFrom (ch, (int) at, s->audio, juce::jmin (ch, s->audio.getNumChannels() - 1), 0, n);
+            clip->patches.push_back ({ clip->version, at, at + n });
+            km::addSpan (clip->fromPlays, at, at + n);
+            auto src = std::make_shared<SourceAudio>();   // the copy saved with the project
+            src->name = musicSource->name;
+            src->sampleRate = clip->sampleRate;
+            src->audio.makeCopyOf (clip->audio);
+            src->fromPlays = clip->fromPlays;
+            musicSource = src;
+            model.music = clip;
+            const double bpbN = model.beatsPerBar();
+            const int firstBar = model.clipStartBar + (int) std::floor (model.sampleToBeat ((double) at, sr) / bpbN + 1.0e-6);
+            const int lastBar = model.clipStartBar + (int) std::floor ((model.sampleToBeat ((double) (at + n), sr) - 0.01) / bpbN);
+            followStatus.lastUpdate = lastBar <= firstBar ? "bar " + juce::String (firstBar)
+                                                          : "bars " + juce::String (firstBar) + "-" + juce::String (lastBar);
+            followStatus.lastUpdateMs = juce::Time::getMillisecondCounter();
+            km::diag::write ("#" + juce::String (instanceId) + " capture: put " + followStatus.lastUpdate
+                             + " into the song (the rest of it, its parts, tempo and transitions kept"
+                             + (newLen > len ? juce::String (", and the song is longer now") : juce::String()) + ")");
+            modelChanged (false);
+            return;
+        }
+    }
+
     if (s != nullptr)
     {
         if (model.tempoSync)
@@ -1729,8 +1982,10 @@ void KoolaidProcessor::rebuildClips()
 
 void KoolaidProcessor::musicReplaced (bool sameSong)
 {
+    lastLineUpShift = 0;
     if (! sameSong)
     {
+        tempoFixes.clear();
         resetSections();   // a new song: find its parts again
         setDefaultZone();
         return;
@@ -2115,6 +2370,12 @@ void KoolaidProcessor::getStateInformation (juce::MemoryBlock& destData)
     t.setProperty ("rollStyle", settings.rollStyle, nullptr);
     t.setProperty ("followMix", settings.followMix, nullptr);
     t.setProperty ("mixWobble", wobble.toText(), nullptr);
+    {
+        juce::StringArray fx;   // "reported:fixed:bpm" per tempo change put right from the audio
+        for (const auto& f : tempoFixes)
+            fx.add (juce::String (f.reported, 6) + ":" + juce::String (f.fixed, 6) + ":" + juce::String (f.bpm, 6));
+        t.setProperty ("tempoFixes", fx.joinIntoString (";"), nullptr);
+    }
     t.setProperty ("previewLevel", outputParam->get(), nullptr);
     t.setProperty ("syncPreview", syncParam->get(), nullptr);
     t.setProperty ("buildAmount", buildParam->get(), nullptr);
@@ -2282,6 +2543,17 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
     settings.rollStyle = juce::jlimit (0, rollStyleNames().size() - 1, (int) t.getProperty ("rollStyle", 0));
     setFollowMix ((bool) t.getProperty ("followMix", false));
     wobble.fromText (t.getProperty ("mixWobble").toString());
+    tempoFixes.clear();
+    for (const auto& item : juce::StringArray::fromTokens (t.getProperty ("tempoFixes").toString(), ";", ""))
+    {
+        const auto parts = juce::StringArray::fromTokens (item, ":", "");
+        if (parts.size() != 3) continue;
+        const TempoFix f { parts[0].getDoubleValue(), parts[1].getDoubleValue(), parts[2].getDoubleValue() };
+        if (std::isfinite (f.reported) && std::isfinite (f.fixed) && f.reported > 0.0 && f.fixed > 0.0
+            && std::abs (f.reported - f.fixed) <= 1.0 && f.bpm >= 20.0 && f.bpm <= 400.0)
+            tempoFixes.push_back (f);
+    }
+    lastLineUpShift = 0;
     *outputParam = (float) num ("previewLevel", 0.0, -24.0, 12.0);
     *syncParam = (bool) t.getProperty ("syncPreview", true);
     *buildParam = (float) num ("buildAmount", 100.0, 0.0, 100.0);

@@ -753,6 +753,32 @@ void TempoChangeRefiner::start (double ppq, double bpm) noexcept
     sinceAnchor = 0.0;
     pendingAt = -1.0;
     evenSince = 0;
+    clock = 0.0;
+    forgetEarlier();
+    remember (ppq, bpm);
+}
+
+void TempoChangeRefiner::remember (double ppq, double bpm) noexcept
+{
+    if (ringCount > 0)
+    {
+        const auto& newest = ring[(size_t) ((ringStart + ringCount - 1) % ringSize)];
+        if (clock - newest.at < 0.05) return;
+    }
+    // (only the oldest within about 1.5 s is ever used)
+    while (ringCount > 0 && clock - ring[(size_t) ringStart].at > 1.5 && ringCount > 1
+           && clock - ring[(size_t) ((ringStart + 1) % ringSize)].at >= 0.5)
+    {
+        ringStart = (ringStart + 1) % ringSize;
+        --ringCount;
+    }
+    if (ringCount == ringSize)
+    {
+        ringStart = (ringStart + 1) % ringSize;
+        --ringCount;
+    }
+    ring[(size_t) ((ringStart + ringCount) % ringSize)] = { ppq, bpm, clock };
+    ++ringCount;
 }
 
 TempoChangeRefiner::Change TempoChangeRefiner::flush() noexcept
@@ -768,19 +794,30 @@ TempoChangeRefiner::Change TempoChangeRefiner::next (double ppq, double bpm, dou
     Change out;
     // (a DAW's position is a double worked out from its sample count: ran evenly means to a
     // fraction of a sample, so a change that starts right at the end of a block isn't missed)
-    const bool even = std::abs (ppq - (lastPpq + seconds * lastBpm / 60.0)) < 2.0e-5;
+    // (to about a sample: 2e-5 beats, or more at a fast tempo)
+    const bool even = std::abs (ppq - (lastPpq + seconds * lastBpm / 60.0)) < std::max (2.0e-5, 2.5e-5 * lastBpm / 60.0);
     sinceAnchor += seconds;
+    clock += seconds;
     if (found >= 0.0)
     {
         // a second change before the first was measured (a ramp): that one stays where it was
         // put, and this one is measured from the block before it
         if (pendingAt >= 0.0) out = flush();
-        if (out.valid() || std::abs (anchorBpm - lastBpm) > 1.0e-9)
+        if (! out.valid() && ringCount > 0 && std::abs (ring[(size_t) ringStart].bpm - lastBpm) < 1.0e-9)
+        {
+            // from well before it (see Anchor)
+            const auto& a = ring[(size_t) ringStart];
+            anchorPpq = a.ppq;
+            anchorBpm = a.bpm;
+            sinceAnchor = clock - a.at;
+        }
+        else if (out.valid() || std::abs (anchorBpm - lastBpm) > 1.0e-9)
         {
             anchorPpq = lastPpq;
             anchorBpm = lastBpm;
             sinceAnchor = seconds;
         }
+        forgetEarlier();
         pendingAt = found;
         pendingFrom = lastBpm;
         pendingTo = bpm;
@@ -791,7 +828,8 @@ TempoChangeRefiner::Change TempoChangeRefiner::next (double ppq, double bpm, dou
     {
         pendingAfter += seconds;
         evenSince = even ? evenSince + 1 : 0;
-        if ((evenSince >= 3 && pendingAfter >= 0.15) || pendingAfter > 2.0)
+        // (0.3 s at least: past where a DAW that told it late puts its position right)
+        if ((evenSince >= 3 && pendingAfter >= 0.3) || pendingAfter > 2.0)
         {
             // seconds since the anchor = (x - anchor) at the old tempo + (now - x) at the new one
             double x = pendingAt;
@@ -810,13 +848,17 @@ TempoChangeRefiner::Change TempoChangeRefiner::next (double ppq, double bpm, dou
             anchorPpq = ppq;
             anchorBpm = bpm;
             sinceAnchor = 0.0;
+            forgetEarlier();
+            remember (ppq, bpm);
         }
     }
     else if (even || sinceAnchor > 2.0)
     {
-        anchorPpq = ppq;   // (a DAW whose position never runs quite evenly: start again now and then)
+        if (! even) forgetEarlier();   // (a DAW whose position never runs quite evenly: start again now and then)
+        anchorPpq = ppq;
         anchorBpm = bpm;
         sinceAnchor = 0.0;
+        remember (ppq, bpm);
     }
     lastPpq = ppq;
     lastBpm = bpm;

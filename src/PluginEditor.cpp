@@ -1294,6 +1294,8 @@ void KoolaidEditor::showCaptureMenu()
     juce::PopupMenu menu;
     menu.addSectionHeader ("TAKE THE SONG IN FROM YOUR DAW");
     menu.addItem (1, proc.isCaptureArmed() ? "Disarm Capture" : "Capture Once (arm, then press play: from the next bar until you stop)");
+    if (proc.hasMusic() && ! proc.isCaptureArmed())
+        menu.addItem (-2, "With a song loaded, the bars you capture go into it in their place (start from its first bar to replace it)", false);
     menu.addSeparator();
     menu.addItem (2, "FOLLOW MY MIX: keep the song up to date every time your DAW plays it", proc.hasMusic(), proc.isFollowingMix());
     menu.addItem (-1, proc.hasMusic() ? "Mix, vocals, master: bars that changed are updated and their transitions re-rendered. No re-exporting."

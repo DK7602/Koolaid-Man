@@ -374,7 +374,7 @@ private:
 
     // ---- FOLLOW MIX: the audio thread copies what comes in (with where it sits in the song) into
     // a queue; the timer compares it bar by bar with the song and patches the bars that changed
-    struct TapeHead { juce::int64 pos = 0; int len = 0; };
+    struct TapeHead { juce::int64 pos = 0; int len = 0; int requestId = 0; };   // (the render whose tempo map placed it)
     static constexpr int tapeHeadCount = 2048;
     static constexpr int tapeFrames = 1 << 21;   // ~43 s at 48 kHz
     std::array<TapeHead, tapeHeadCount> tapeHeads;
@@ -427,9 +427,38 @@ private:
     void holdTake (const BarTake&, const LagLook&);
     void decideRun (bool passEnded);
     void releaseHeld();                          // they were just different: judge them as usual
-    void flagOutOfLine (const BarTake&, int lag);
+    /** Where this bar is in Koolaid Man's copy, by its lag: whole bars, then samples. */
+    std::pair<int, juce::int64> offsetOf (const BarTake&, int lag) const;
+    void flagOutOfLine (const BarTake& first, const BarTake& last, int lag);
     void clearOutOfLine();
     void shiftSong (juce::int64 samples);
+    // Bars heard right where they belong (in the copy as it is now, with the tempo map as it is
+    // now): the proof that one part of the song is in line when another part isn't.
+    km::Spans inLineBars;
+    juce::uint64 inLineLineage = 0;
+    int inLineOffset = std::numeric_limits<int>::min();
+    double inLineBpm = 0.0;
+    std::vector<km::TempoChange> inLineMap;
+    void keepInLineCurrent();                    // (forgets them when the copy or the map changed)
+    void noteInLine (juce::int64 from, juce::int64 to);
+    void setInLine (km::Spans spans);            // these, against the copy and map as they are now
+    juce::int64 flaggedFrom = -1, flaggedTo = -1;   // the bars behind the out-of-line finding
+    /** Bars out of line by part of a beat on one side of a tempo change, in line on the other:
+        the change is in the wrong place (as far as the audio goes). Moves it (and the song's
+        audio, when it's the part before the first change that's off). */
+    bool healTempoChange (const BarTake& first, const BarTake& last, int lag);
+    // Tempo changes put right from the audio: the DAW reports this one at 'reported' (clip beats,
+    // with the new tempo 'bpm'), the song's audio says it's at 'fixed'. Saved with the project.
+    struct TempoFix { double reported = 0.0, fixed = 0.0, bpm = 0.0; };
+    std::vector<TempoFix> tempoFixes;
+    bool nearTempoFix (double beat, double margin) const;
+    int tapeMinRequest = 0;                      // tape placed by older renders' tempo maps is ignored
+    bool takesStale = false;                     // ...and the bars being taken in are dropped
+    juce::int64 lastLineUpShift = 0;             // LINE IT UP's last move of the audio (never offered back)
+    juce::int64 lastLineUpFrom = -1, lastLineUpTo = -1;   // the bars it was found from
+    bool lineUpThisPlay = false;                 // (once per play)
+    bool lineUpHeldBack = false;                 // (said so in the log)
+    juce::String tempoMapText() const;           // e.g. "148, 136 from 118.1.1" (for the log)
     int alignOffsetSeen = std::numeric_limits<int>::min();
     juce::uint64 alignLineageSeen = 0;
     juce::int64 warmUntil = -1;                  // the DAW started / jumped mid-song: tails are still building up

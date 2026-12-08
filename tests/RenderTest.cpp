@@ -2474,6 +2474,44 @@ int main (int argc, char** argv)
                 if (block == 1024 && lag == 4 && std::abs (guess - x) < 0.1)
                     fail ("the case this is about: two blocks alone should put it a 1/16 late (" + juce::String (guess, 4) + ")");
             }
+        // Cubase: past the change its position runs on at the old tempo, it tells the new tempo a
+        // 1/16 late, and a 1/16 after that it puts its position right (a jump back of 0.02 beats).
+        // Measured from well before the change, it's where it really is.
+        for (int block : { 64, 256, 512, 1024 })
+        {
+            TempoChangeRefiner ref;
+            const double secs = block / rate, k = x + 0.25;
+            std::vector<TempoChange> told;
+            double t = 0.0, lastP = x - 4.0, lastBpm = 148.0, guess = -1.0;
+            const double t0 = 0.0, tx = (x - (x - 4.0)) * 60.0 / 148.0;     // seconds: start, the real change
+            const double tk = tx + 0.25 * 60.0 / 148.0;                      // where it's told
+            auto truePos = [&] (double s) { return s < tx ? x - 4.0 + s * 148.0 / 60.0 : x + (s - tx) * 136.0 / 60.0; };
+            ref.start (lastP, 148.0);
+            juce::ignoreUnused (t0);
+            bool snapped = false;
+            while (t < tx + 3.0)
+            {
+                t += secs;
+                double p, bpm;
+                if (t < tx) { p = truePos (t); bpm = 148.0; }
+                else if (t < tk) { p = x + (t - tx) * 148.0 / 60.0; bpm = 148.0; }   // runs on at the old tempo
+                else
+                {
+                    p = k + (t - tk) * 136.0 / 60.0;
+                    if (snapped || p >= k + 0.25) { p = truePos (t); snapped = true; }   // put right
+                    bpm = 136.0;
+                }
+                const double found = bpm != lastBpm ? tempoChangePoint (lastP, p, lastBpm, bpm, secs) : -1.0;
+                if (found >= 0.0 && guess < 0.0) guess = found;
+                if (const auto c = ref.next (p, bpm, secs, found); c.valid()) told.push_back ({ c.beat, c.bpm });
+                lastP = p;
+                lastBpm = bpm;
+            }
+            if (const auto c = ref.flush(); c.valid()) told.push_back ({ c.beat, c.bpm });
+            if (told.size() != 1 || std::abs (told[0].beat - x) > 1.0e-3 || told[0].bpm != 136.0)
+                fail ("Cubase-like, " + juce::String (block) + "-sample blocks: " + juce::String ((int) told.size()) + " change(s), at "
+                      + (told.empty() ? juce::String ("-") : juce::String (told[0].beat, 5)) + " (first guess " + juce::String (guess, 4) + ")");
+        }
         // stopped right at the change: what was heard so far is told, where it was first put
         {
             double guess = 0.0;
