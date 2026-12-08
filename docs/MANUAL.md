@@ -66,7 +66,7 @@ The two settings do different things:
 **Out of line with your project.** With **FOLLOW MY MIX** on, Koolaid Man checks the song against what your DAW plays, to the sample. If what it hears is the song somewhere else in its copy, it says how far (for example *1 beat (405 ms) later*) and asks to **LINE IT UP**. Until then, it doesn't copy those bars in (they'd land in the wrong place).
 - **Whole bars off** (the start bar or the bar numbering is wrong): LINE IT UP puts the song where your DAW plays it, and your transitions stay on the same music.
 - **Part of a bar off** (the bar numbers match, but the transitions play a beat or so late or early): your song file doesn't start exactly on a bar line, usually because the export started a little before or after the song. LINE IT UP moves the audio in Koolaid Man's copy so it matches your DAW, and your transitions stay on the same bars. Your song file and your DAW don't change.
-- It needs about three bars of the song playing to be sure. If you played the song while it was out of line with an older version, load the same song file into **AUDIO 1** again first (**CAPTURE > Load Audio File**; your transitions stay), so no bars copied in from the wrong place are left in its copy.
+- It needs about three bars of the song playing to be sure. If you played the song while it was out of line with an older version, load the same song file into **AUDIO 1** again first (click the **1 DRAG IN AUDIO** banner > **Load Audio File (AUDIO 1)**, or drag the file onto the waveform; your transitions stay), so no bars copied in from the wrong place are left in its copy.
 
 ## Changed your song? Load it again
 
