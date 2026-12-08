@@ -866,6 +866,21 @@ bool parseBarPosition (const juce::String& text, const DropModel& m, double& bea
     return true;
 }
 
+juce::String describeOffset (double beats, double seconds)
+{
+    const double b = std::abs (beats);
+    const juce::String ms = juce::String (juce::roundToInt (std::abs (seconds) * 1000.0)) + " ms";
+    if (b < 0.15) return ms;
+    juce::String words;
+    if (std::abs (b - std::round (b)) < 0.06)
+        words = juce::String ((int) std::round (b)) + (std::round (b) == 1.0 ? " beat" : " beats");
+    else if (std::abs (b - 0.5) < 0.06)
+        words = "half a beat";
+    else
+        words = juce::String (b, 1) + " beats";
+    return words + " (" + ms + ")";
+}
+
 juce::String formatLength (double beats, double bpb)
 {
     // round to what's shown (1/100 beat) first: a WAV a fraction of a sample longer than

@@ -484,6 +484,9 @@ struct DropModel
 
 juce::String formatBarPosition (double beatsFromClipStart, const DropModel&, bool withSixteenths = true);
 juce::String formatLength (double beats, double beatsPerBar);
+/** A small offset in words: "1 beat (405 ms)", "half a beat (203 ms)", "0.3 beats (120 ms)",
+    "12 ms" (the size only: say yourself whether it's earlier or later). */
+juce::String describeOffset (double beats, double seconds);
 /** Reads a position typed the way formatBarPosition shows it - "139", "139.3" or "139.3.2"
     (spaces or colons work too) - as beats from the clip's start. False if it isn't one. */
 bool parseBarPosition (const juce::String& text, const DropModel&, double& beatsFromClipStart);

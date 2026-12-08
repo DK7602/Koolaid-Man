@@ -621,10 +621,10 @@ void KoolaidEditor::timerCallback()
             transitionView.repaint();
             refreshTransport();
         }
-        if (fs.outOfLineBars != 0 && fs.outOfLineSerial != shownOutOfLine)
+        if (fs.isOutOfLine() && fs.outOfLineSerial != shownOutOfLine)
         {
             shownOutOfLine = fs.outOfLineSerial;
-            askToLineUp (fs.outOfLineBars);
+            askToLineUp();
         }
     }
 
@@ -1085,16 +1085,39 @@ void KoolaidEditor::askClipBar()
     });
 }
 
-void KoolaidEditor::askToLineUp (int k)
+void KoolaidEditor::askToLineUp()
 {
-    const int n = std::abs (k);
-    const juce::String bars = juce::String (n) + (n == 1 ? " bar " : " bars ");
+    const auto& fs = proc.getFollowStatus();
+    const int k = fs.outOfLineBars;
+    // how far, in words: "1 bar", "1 beat (405 ms)", "1 bar and half a beat (203 ms)"
+    juce::StringArray parts;
+    if (k != 0)
+        parts.add (juce::String (std::abs (k)) + (std::abs (k) == 1 ? " bar" : " bars"));
+    if (fs.outOfLineSamples != 0)
+        parts.add (km::describeOffset (fs.outOfLineBeats, fs.outOfLineSeconds));
+    const juce::String howFar = parts.joinIntoString (" and ");
+    // which way (whole bars one way and a part of a bar the other: the beats in all)
+    const bool mixed = k != 0 && fs.outOfLineSamples != 0 && (k > 0) != (fs.outOfLineSamples > 0);
+    const double netBeats = k * proc.getModel().beatsPerBar() + fs.outOfLineBeats;
+    const bool late = mixed ? netBeats > 0.0 : (k != 0 ? k > 0 : fs.outOfLineSamples > 0);
+    const juce::String amount = mixed ? juce::String (std::abs (netBeats), std::abs (netBeats - std::round (netBeats)) < 0.05 ? 0 : 2) + " beats"
+                                      : howFar;
+    const juce::String way = amount + (late ? " later" : " earlier");
+    juce::String why;
+    if (fs.outOfLineSamples == 0)
+        why = "(It heard this in what your DAW is playing. It happens when the song's start bar or the bar numbering "
+              "in the gear menu is off.)\n\n"
+              "LINE IT UP puts the song where your DAW plays it. Your transitions stay on the same music.";
+    else
+        why = "(It heard this in what your DAW is playing. It happens when your song file doesn't start exactly on a bar line, "
+              "for example when the export started a little before or after the song"
+              + juce::String (k != 0 ? ", or when the song's start bar is off" : "") + ".)\n\n"
+              "LINE IT UP moves the audio in Koolaid Man's copy of the song so it matches your DAW to the sample. "
+              "Your transitions stay on the same bars.";
     auto* aw = new juce::AlertWindow ("OUT OF LINE WITH YOUR PROJECT",
-        "Koolaid Man has your song " + bars + (k > 0 ? "later" : "earlier") + " than your DAW plays it, so your transitions play "
-        + bars + (k > 0 ? "late." : "early.") + "\n\n"
-        "(It heard this in what your DAW is playing. It happens when the song's start bar or the bar numbering "
-        "in the gear menu is off.)\n\n"
-        "LINE IT UP puts the song where your DAW plays it. Your transitions stay on the same music. Nothing changes in your DAW.",
+        "Koolaid Man has your song " + way + " than your DAW plays it, so your transitions play "
+        + amount + (late ? " late." : " early.") + "\n\n"
+        + why + " Nothing changes in your DAW.",
         juce::MessageBoxIconType::NoIcon, this);
     aw->setLookAndFeel (&laf);
     aw->addButton ("LINE IT UP", 1, juce::KeyPress (juce::KeyPress::returnKey));
@@ -1105,7 +1128,7 @@ void KoolaidEditor::askToLineUp (int k)
         if (self == nullptr || r != 1) return;
         const auto msg = self->proc.lineUpWithProject();
         self->refreshAll();
-        if (msg.isNotEmpty()) self->waveform.showMessage (msg, 4000);
+        if (msg.isNotEmpty()) self->waveform.showMessage (msg, 5000);
     }), true);
 }
 

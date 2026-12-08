@@ -11,6 +11,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <complex>
 #include "Model.h"
+#include "MixCompare.h"
 #include "DropRenderer.h"
 #include "DrumDetector.h"
 #include "Presets.h"
@@ -2381,6 +2382,47 @@ int main (int argc, char** argv)
         for (const char* bad : { "", "abc", "139.5", "139.0", "139.3.5", "1.2.3.4", "13-9", "139.-3" })
             if (parseBarPosition (bad, pm, v)) { std::cout << "  accepted \"" << bad << "\"\n"; ++fails; }
         std::cout << "typed bar positions: " << (fails == 0 ? "ok" : "FAILED") << "\n";
+        failures += fails;
+    }
+
+    // ---- FOLLOW MIX lining up: the offset found in what comes in, and how it's said
+    {
+        int fails = 0;
+        const double lsr = 48000.0;
+        const int len = (int) (8.0 * lsr), n = (int) (1.6 * lsr);
+        juce::AudioBuffer<float> songBuf (2, len);
+        juce::Random rr (5);
+        for (int i = 0; i < len; ++i)
+        {
+            const double ph = std::fmod (i / (lsr * 0.4), 1.0);   // a hit every 0.4 s, each its own level, plus noise
+            const float hit = ph < 0.15 ? (float) std::sin (ph * 300.0) * (float) (1.0 - ph / 0.15) : 0.0f;
+            const float lvl = 0.3f + 0.6f * (float) std::abs (std::sin (std::floor (i / (lsr * 0.4)) * 1.7));
+            songBuf.setSample (0, i, lvl * hit + 0.05f * (rr.nextFloat() - 0.5f));
+            songBuf.setSample (1, i, 0.8f * lvl * hit + 0.05f * (rr.nextFloat() - 0.5f));
+        }
+        const float* songCh[2] = { songBuf.getReadPointer (0), songBuf.getReadPointer (1) };
+        for (const int lag : { 0, 19456, -7000, 100, -3 })
+        {
+            const juce::int64 at = 3 * (juce::int64) lsr;   // heard: what the song has 'lag' samples later
+            const float* heardCh[2] = { songBuf.getReadPointer (0, (int) (at + lag)), songBuf.getReadPointer (1, (int) (at + lag)) };
+            const auto curve = lagCurve (heardCh, 2, n, songCh, 2, len, at, 48000);
+            int bi = 0;
+            for (int i = 1; i < curve.size(); ++i) if (curve.c[(size_t) i] > curve.c[(size_t) bi]) bi = i;
+            const auto fine = refineLag (heardCh, 2, n, songCh, 2, len, at, curve.lagOf (bi), curve.step + 4);
+            if (fine.first != lag || fine.second < 0.999)
+            {
+                std::cout << "  lag " << lag << ": found " << fine.first << " (" << fine.second << "), coarse " << curve.lagOf (bi) << "\n";
+                ++fails;
+            }
+        }
+        if (describeOffset (1.0, 0.405) != "1 beat (405 ms)" || describeOffset (-0.5, -0.2027) != "half a beat (203 ms)"
+            || describeOffset (0.02, 0.0021) != "2 ms" || describeOffset (2.3, 0.93) != "2.3 beats (930 ms)")
+        {
+            std::cout << "  " << describeOffset (1.0, 0.405) << " / " << describeOffset (-0.5, -0.2027) << " / "
+                      << describeOffset (0.02, 0.0021) << " / " << describeOffset (2.3, 0.93) << "\n";
+            ++fails;
+        }
+        std::cout << "follow mix lag finding: " << (fails == 0 ? "ok" : "FAILED") << "\n";
         failures += fails;
     }
 

@@ -905,6 +905,140 @@ public:
             f.deleteFile();
         }
 
+        // ---- FOLLOW MIX: a song file that doesn't start on the bar line (an export that began a
+        //      beat early, or a little late, or a plug-in's delay) is found to the sample and lined up
+        {
+            const double bpmA = 120.0, spbA = sr * 60.0 / bpmA;
+            const int barsN = 12, n = (int) (barsN * 4 * spbA);
+            juce::AudioBuffer<float> song (2, n);
+            {
+                juce::Random rr (77);
+                float amp = 0.5f;
+                for (int i = 0; i < n; ++i)
+                {
+                    const double ph = std::fmod (i / spbA, 1.0);
+                    if (ph * spbA < 1.0) amp = 0.2f + 0.7f * rr.nextFloat();
+                    const float hit = ph < 0.2 ? (float) (std::sin (ph * 260.0) * (1.0 - ph / 0.2)) : 0.0f;
+                    song.setSample (0, i, amp * 0.6f * hit + 0.08f * (rr.nextFloat() - 0.5f));
+                    song.setSample (1, i, amp * 0.5f * hit + 0.08f * (rr.nextFloat() - 0.5f));
+                }
+            }
+            // the song file: 'lead' samples of silence first (> 0), or its first -lead samples cut (< 0)
+            // a chorus whose LFO starts at 'phase' (a mix that never plays back the same twice)
+            auto chorusOn = [&] (juce::AudioBuffer<float>& b, int bStart, int pos, int num, double phase)
+            {
+                for (int ch = 0; ch < 2; ++ch)
+                    for (int i = 0; i < num; ++i)
+                    {
+                        const double at = pos + i - sr * (0.012 + 0.0015 * std::sin (juce::MathConstants<double>::twoPi * 0.8 * (pos + i) / sr + phase + ch));
+                        const int j = (int) std::floor (at);
+                        const float fr = (float) (at - j);
+                        if (j >= 0 && j + 1 < n)
+                            b.addSample (ch, bStart + i, 0.25f * (song.getSample (ch, j) * (1.0f - fr) + song.getSample (ch, j + 1) * fr));
+                    }
+            };
+            auto fileWith = [&] (int lead, bool withChorus)
+            {
+                const int len = n + lead;
+                juce::AudioBuffer<float> fa (2, len);
+                fa.clear();
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    if (lead >= 0) fa.copyFrom (ch, lead, song, ch, 0, n);
+                    else           fa.copyFrom (ch, 0, song, ch, -lead, n + lead);
+                }
+                if (withChorus && lead >= 0) chorusOn (fa, lead, 0, n, 0.0);   // (exported with the chorus too)
+                const auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("koolaid-test-lead", ".wav");
+                juce::WavAudioFormat wf;
+                std::unique_ptr<juce::OutputStream> os = f.createOutputStream();
+                auto opts = juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (32);
+                if (auto wr = wf.createWriterFor (os, opts)) wr->writeFromAudioSampleBuffer (fa, 0, len);
+                return f;
+            };
+            auto tryLead = [&] (int lead, const juce::String& what, bool wobble = false)
+            {
+                const auto f = fileWith (lead, wobble);
+                KoolaidProcessor q;
+                q.setRateAndBufferSizeDetails (sr, 512);
+                q.prepareToPlay (sr, 512);
+                juce::String er;
+                q.loadAudioFile (f, 0, er);
+                auto& m = q.getModel();
+                m.bpm = bpmA;
+                m.tempoSync = false;
+                m.zoneStart = 24.0;
+                m.zoneEnd = 32.0;
+                q.modelChanged (false);
+                waitForRender (q);
+                q.setFollowMix (true);
+                FakePlayHead fph;
+                q.setPlayHead (&fph);
+                juce::MidiBuffer mb;
+                int passes = 0;
+                auto play = [&]
+                {
+                    juce::AudioBuffer<float> b (2, 512);
+                    const double phase = 1.3 * ++passes;   // (a chorus whose LFO starts somewhere else every pass)
+                    for (int pos = 0; pos + 512 <= n; pos += 512)
+                    {
+                        fph.set (pos / spbA, true, bpmA);
+                        for (int ch = 0; ch < 2; ++ch) b.copyFrom (ch, 0, song, ch, pos, 512);
+                        if (wobble) chorusOn (b, 0, pos, 512, phase);
+                        q.processBlock (b, mb);
+                        if ((pos / 512) % 40 == 0) pump (5);
+                    }
+                    fph.set (n / spbA, false, bpmA);
+                    q.processBlock (b, mb);
+                    pump (300);
+                };
+                const auto original = m.music;
+                play();
+                const auto& fs = q.getFollowStatus();
+                check (fs.outOfLineBars == 0 && std::abs (fs.outOfLineSamples - lead) <= (wobble ? 4 : 1) && m.music == original && fs.replay.empty(),
+                       "LINE UP: " + what + ": found to the sample (" + juce::String (fs.outOfLineSamples) + " of " + juce::String (lead)
+                           + " samples, " + km::describeOffset (fs.outOfLineBeats, fs.outOfLineSeconds) + "), nothing copied in");
+                const double zs = m.zoneStart, ze = m.zoneEnd;
+                const auto msg = q.lineUpWithProject();
+                if (wobble)
+                {
+                    // in line now: the chorus wobbles from play to play, but that isn't a change
+                    check (m.zoneStart == zs && m.zoneEnd == ze, "...LINE IT UP (" + msg + ")");
+                    waitForRender (q);
+                    const auto lined = m.music;
+                    play();
+                    waitForRender (q);
+                    play();
+                    check (! fs.isOutOfLine() && fs.replay.empty() && m.music == lined,
+                           "...played twice more with the chorus: in line, nothing taken in, nothing asks for another play ("
+                               + (m.music == lined ? juce::String ("kept") : "updated " + fs.lastUpdate) + ")");
+                    q.setPlayHead (nullptr);
+                    q.releaseResources();
+                    f.deleteFile();
+                    return;
+                }
+                bool same = m.music != nullptr && m.music->audio.getNumSamples() >= n;
+                for (int i = juce::jmax (0, -lead); same && i < n; i += 997)
+                    same = m.music->audio.getSample (0, i) == song.getSample (0, i) && m.music->audio.getSample (1, i) == song.getSample (1, i);
+                check (same && m.zoneStart == zs && m.zoneEnd == ze && ! fs.isOutOfLine(),
+                       "...LINE IT UP: Koolaid Man's copy now matches the DAW to the sample, the transition on the same bars (" + msg + ")");
+                waitForRender (q);
+                const auto lined = m.music;
+                play();
+                // (a file that starts late is missing the start of the song: that one bar is taken in, nothing else)
+                const juce::String firstBarOnly = "bar " + juce::String (m.clipStartBar);
+                check (! fs.isOutOfLine() && fs.replay.empty() && (lead >= 0 ? m.music == lined : fs.lastUpdate == firstBarOnly),
+                       "...played again: in line, " + (lead >= 0 ? juce::String ("nothing changed")
+                                                                  : "only the missing start taken in (" + fs.lastUpdate + ")"));
+                q.setPlayHead (nullptr);
+                q.releaseResources();
+                f.deleteFile();
+            };
+            tryLead ((int) std::lround (spbA), "a song file with a beat of silence before the song (it played a beat late)");
+            tryLead (-(int) std::lround (spbA * 0.5), "a song file that starts half a beat into the song (it played early)");
+            tryLead (100, "a song file 100 samples late");
+            tryLead ((int) std::lround (spbA), "a beat late, in a mix with a chorus that never plays the same twice", true);
+        }
+
         // ---- COPY TO: the edited transition onto the other VERSE > DROP lines
         {
             KoolaidProcessor q;

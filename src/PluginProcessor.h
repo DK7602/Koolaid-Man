@@ -8,6 +8,7 @@
 #include "LiveEngine.h"
 #include <optional>
 #include <limits>
+#include "MixCompare.h"
 
 /** Raw audio as it was loaded (at its own sample rate). */
 struct SourceAudio
@@ -206,15 +207,21 @@ public:
         bool ignoredSilence = false;       // bars came in silent (muted / soloed?) and were left as they were
         int wobbleBars = 0;                // bars that differed sample by sample but sounded the same (kept)
         /** The song is out of line with the project: what the DAW plays is what Koolaid Man has
-            this many bars later (> 0: its transitions play late) or earlier (< 0). 0 = in line. */
+            this many bars later (> 0: its transitions play late) or earlier (< 0), and then this
+            many samples (of the song) later or earlier: outOfLineSeconds / outOfLineBeats. */
         int outOfLineBars = 0;
+        juce::int64 outOfLineSamples = 0;
+        double outOfLineSeconds = 0.0, outOfLineBeats = 0.0;
         int outOfLineSerial = 0;           // counts each time it's found
+        bool isOutOfLine() const noexcept { return outOfLineBars != 0 || outOfLineSamples != 0; }
     };
     const FollowStatus& getFollowStatus() const { return followStatus; }
     /** Your ears have the final say: clear PLAY AGAIN everywhere (and "missed some audio"). */
     void markFollowUpToDate();
-    /** Puts the song where the DAW plays it (after FOLLOW MIX found it out of line): counts bars
-        from 1 if that makes the start bar you gave right, else moves the song. Says what it did. */
+    /** Puts the song where the DAW plays it (after FOLLOW MIX found it out of line). Whole bars:
+        counts bars from 1 if that makes the start bar you gave right, else moves the song. Part
+        of a bar (a song file that doesn't start on the bar line): moves the audio in Koolaid
+        Man's copy, so the transitions stay on the same bars. Says what it did. */
     juce::String lineUpWithProject();
 
     /** SONG B (beat switch / next song): load it, and the edited transition switches into it.
@@ -390,22 +397,52 @@ private:
     FollowStatus followStatus;
     std::map<int, juce::int64> cleanHeard;       // transition id -> samples heard unchanged since it changed
     std::map<int, int> replayVersion;            // transition id -> the song version with its new bars (-1: not in yet)
-    // out of line with the project: bars heard a whole number of bars away from where they should be
-    int shiftedMatch (const BarTake&) const;
-    int alignVote = 0, alignVotes = 0;
+    // out of line with the project: what came in is in Koolaid Man's copy, but somewhere else
+    // (the song's start bar is off, or the song file doesn't start on the bar line)
+    // (matches are full-band correlations, sample by sample: 1 = the same audio. The quick search
+    // over every lag only finds the places worth checking: on its own it hears mostly the bass,
+    // and a kick on every beat lines up a beat off too.)
+    struct LagLook
+    {
+        km::LagCurve curve;
+        double here = 0.0;    // right where it should be
+        double best = -1.0;   // the best place elsewhere
+        int bestLag = 0;
+        bool measured() const noexcept { return curve.size() > 0 && best > -1.0; }
+    };
+    LagLook lookForTake (const BarTake&) const;
+    int maxLagSamples() const;
+    double matchHere (const BarTake&) const;
+    std::pair<int, double> matchNear (const BarTake&, int around, int radius) const;
+    /** The best of the quick search's places (its few highest peaks away from 'here'), checked. */
+    std::pair<int, double> bestOfPeaks (const BarTake&, const float* curve, int size, int half, int step) const;
+    juce::int64 lagOfFlagged (const BarTake&) const;   // where the out-of-line finding puts this bar
+    bool supportsFlagged (const BarTake&, const LagLook&) const;
+    std::vector<BarTake> heldTakes;              // bars that look out of line, until the next ones tell
+    std::vector<double> runCurve;                // their lag curves, added up
+    double runHere = 0.0;
+    int runHalf = 0, runStep = 8;
+    void holdTake (const BarTake&, const LagLook&);
+    void decideRun (bool passEnded);
+    void releaseHeld();                          // they were just different: judge them as usual
+    void flagOutOfLine (const BarTake&, int lag);
+    void clearOutOfLine();
+    void shiftSong (juce::int64 samples);
     int alignOffsetSeen = std::numeric_limits<int>::min();
     juce::uint64 alignLineageSeen = 0;
+    juce::int64 warmUntil = -1;                  // the DAW started / jumped mid-song: tails are still building up
     int mixLogLines = 0;                         // (the log gets the first few hundred comparisons)
     // what FOLLOW MIX made of one play (start to stop), written to the log when it stops
     struct PassReport
     {
-        int same = 0, wobble = 0, changed = 0, shifted = 0, silent = 0, tooShort = 0, jumps = 0;
-        juce::StringArray changedBars, jumpNotes;
-        bool any() const { return same + wobble + changed + shifted + silent + tooShort + jumps > 0; }
+        int same = 0, wobble = 0, changed = 0, shifted = 0, silent = 0, tooShort = 0, jumps = 0, unsure = 0;
+        juce::StringArray changedBars, jumpNotes, lagNotes;
+        bool any() const { return same + wobble + changed + shifted + silent + tooShort + jumps + unsure > 0; }
     } pass;
     bool passPlaying = false;
     void logPassReport();
     void evaluateTake (BarTake&);
+    void judgeTake (const BarTake&, bool waveChanged);
     void applyMixPatches();
 
     std::vector<EditState> undoStack, redoStack;

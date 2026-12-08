@@ -10,6 +10,7 @@ namespace
 struct BandEnergies
 {
     std::vector<double> heard, song;   // [channel * bands + band], over the whole stretch
+    std::vector<double> topHz;         // each band's upper edge
     int bands = 0;
 };
 
@@ -34,6 +35,8 @@ BandEnergies bandEnergies (const float* const* heard, const float* const* song, 
 
     const int frames = n <= size ? 1 : (n - size + hop - 1) / hop + 1;
     out.bands = bands;
+    for (int b = 0; b < bands; ++b)
+        out.topHz.push_back (edges[(size_t) b + 1] * sr / size);
     out.heard.assign ((size_t) (numChannels * bands), 0.0);
     out.song = out.heard;
 
@@ -81,18 +84,127 @@ BandChange bandChange (const float* const* heard, const float* const* song, int 
     for (int b = 0; b < e.bands; ++b) loudest = juce::jmax (loudest, juce::jmax (h[(size_t) b], s[(size_t) b]));
     if (loudest <= 1.0e-12) return r;
     const double floor = loudest * std::pow (10.0, floorDb / 10.0);
-    double sum = 0.0;
+    double sum = 0.0, most = -1.0;
     int counted = 0;
     for (int b = 0; b < e.bands; ++b)
     {
         const double hb = h[(size_t) b], sb = s[(size_t) b];
         if (juce::jmax (hb, sb) < floor) continue;
         const double d = std::abs (10.0 * std::log10 (juce::jmax (hb, floor * 1.0e-3) / juce::jmax (sb, floor * 1.0e-3)));
-        if (d > r.maxDb) { r.maxDb = d; r.band = b; }
+        if (d > most) { most = d; r.band = b; }
+        if (e.topHz[(size_t) b] < 130.0)   // the bass bands: on their own (see BandChange)
+        {
+            r.lowMaxDb = juce::jmax (r.lowMaxDb, d);
+            continue;
+        }
+        r.maxDb = juce::jmax (r.maxDb, d);
         sum += d;   // (not weighted by loudness: a vocal matters as much as the bass)
         ++counted;
     }
     r.meanDb = counted > 0 ? sum / counted : 0.0;
     return r;
+}
+
+LagCurve lagCurve (const float* const* heard, int numHeard, int n, const float* const* song, int numSong,
+                   juce::int64 songLength, juce::int64 at, int maxLag, int step)
+{
+    LagCurve out;
+    out.step = juce::jmax (1, step);
+    const int nx = n / out.step;
+    out.half = juce::jmax (1, maxLag / out.step);
+    if (nx < 16 || numHeard <= 0 || numSong <= 0 || songLength <= 0) return out;
+    const int ny = nx + 2 * out.half;
+    int order = 1;
+    while ((1 << order) < ny) ++order;
+    const int size = 1 << order;
+
+    // the heard audio in the real part, the song around it in the imaginary part: one FFT for both
+    using C = juce::dsp::Complex<float>;
+    std::vector<C> z ((size_t) size, C (0.0f, 0.0f)), Z ((size_t) size);
+    std::vector<double> xs ((size_t) nx), ys ((size_t) ny);
+    const float scale = 1.0f / (float) out.step;
+    for (int j = 0; j < nx; ++j)
+    {
+        float v = 0.0f;
+        for (int ch = 0; ch < numHeard; ++ch)
+            for (int k = 0; k < out.step; ++k)
+                v += heard[ch][j * out.step + k];
+        xs[(size_t) j] = v * scale;
+    }
+    const juce::int64 y0 = at - (juce::int64) out.half * out.step;
+    for (int j = 0; j < ny; ++j)
+    {
+        float v = 0.0f;
+        for (int k = 0; k < out.step; ++k)
+        {
+            const juce::int64 p = y0 + (juce::int64) j * out.step + k;
+            if (p < 0 || p >= songLength) continue;
+            for (int ch = 0; ch < juce::jmin (2, numSong); ++ch)
+                v += song[ch][p];
+            if (numSong == 1 && numHeard > 1) v += song[0][p];   // (a mono song against a stereo mix)
+        }
+        ys[(size_t) j] = v * scale;
+    }
+    for (int j = 0; j < nx; ++j) z[(size_t) j].real ((float) xs[(size_t) j]);
+    for (int j = 0; j < ny; ++j) z[(size_t) j].imag ((float) ys[(size_t) j]);
+    juce::dsp::FFT fft (order);
+    fft.perform (z.data(), Z.data(), false);
+    // X = (Z[k] + conj Z[-k]) / 2, Y = (Z[k] - conj Z[-k]) / 2i; correlation = IFFT (conj X * Y)
+    for (int k = 0; k < size; ++k)
+    {
+        const C a = Z[(size_t) k], b = std::conj (Z[(size_t) ((size - k) & (size - 1))]);
+        const C X = (a + b) * 0.5f, Y = (a - b) * C (0.0f, -0.5f);
+        z[(size_t) k] = std::conj (X) * Y;
+    }
+    fft.perform (z.data(), Z.data(), true);   // (scaled by 1 / size)
+
+    // normalised: by the heard energy and the song's energy under it at each lag
+    double ex = 0.0;
+    for (const double v : xs) ex += v * v;
+    std::vector<double> run ((size_t) ny + 1, 0.0);
+    for (int j = 0; j < ny; ++j) run[(size_t) j + 1] = run[(size_t) j] + ys[(size_t) j] * ys[(size_t) j];
+    out.c.assign ((size_t) (2 * out.half + 1), 0.0f);
+    if (ex <= 1.0e-12) return out;
+    for (int i = 0; i <= 2 * out.half; ++i)
+    {
+        const double ey = run[(size_t) (i + nx)] - run[(size_t) i];
+        if (ey <= ex * 1.0e-6) continue;   // (silence there)
+        out.c[(size_t) i] = (float) juce::jlimit (-1.0, 1.0, (double) Z[(size_t) i].real() / std::sqrt (ex * ey));
+    }
+    return out;
+}
+
+std::pair<int, double> refineLag (const float* const* heard, int numHeard, int n, const float* const* song, int numSong,
+                                  juce::int64 songLength, juce::int64 at, int around, int radius)
+{
+    std::pair<int, double> best { around, -2.0 };
+    if (n <= 0 || numHeard <= 0 || numSong <= 0) return best;
+    std::vector<float> x ((size_t) n);
+    for (int i = 0; i < n; ++i)
+    {
+        float v = 0.0f;
+        for (int ch = 0; ch < numHeard; ++ch) v += heard[ch][i];
+        x[(size_t) i] = v;
+    }
+    double ex = 0.0;
+    for (const float v : x) ex += (double) v * v;
+    if (ex <= 1.0e-12) return best;
+    for (int lag = around - radius; lag <= around + radius; ++lag)
+    {
+        double xy = 0.0, ey = 0.0;
+        for (int i = 0; i < n; ++i)
+        {
+            const juce::int64 p = at + lag + i;
+            if (p < 0 || p >= songLength) continue;
+            float v = 0.0f;
+            for (int ch = 0; ch < juce::jmin (2, numSong); ++ch) v += song[ch][p];
+            if (numSong == 1 && numHeard > 1) v += song[0][p];
+            xy += (double) x[(size_t) i] * v;
+            ey += (double) v * v;
+        }
+        const double c = ey > 1.0e-12 ? xy / std::sqrt (ex * ey) : 0.0;
+        if (c > best.second) best = { lag, c };
+    }
+    return best;
 }
 }
