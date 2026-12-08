@@ -16,6 +16,7 @@ struct SourceAudio
     juce::AudioBuffer<float> audio;
     double sampleRate = 48000.0;
     juce::String name;
+    km::Spans fromPlays;   // FOLLOW MIX: the parts taken in from a play (see ClipData)
 };
 using SourcePtr = std::shared_ptr<const SourceAudio>;
 
@@ -366,6 +367,7 @@ private:
     void hearTempo (bool playing, double ppq, double bpm, int numSamples, double sr) noexcept;   // audio thread
     bool tlPlaying = false;                      // audio thread
     double tlPpq = 0.0, tlBpm = 0.0, tlSeconds = 0.0, tlSinceReport = 0.0, tlStopPpq = -1.0e9, tlStopBpm = 0.0;
+    km::TempoChangeRefiner tlRefiner;            // audio thread
     km::TempoLearner tempoLearner;               // message thread
     void learnTempo();                           // timer
     bool applyHeardTempo (const km::TempoPass& hostPass);
@@ -431,6 +433,7 @@ private:
     int alignOffsetSeen = std::numeric_limits<int>::min();
     juce::uint64 alignLineageSeen = 0;
     juce::int64 warmUntil = -1;                  // the DAW started / jumped mid-song: tails are still building up
+    km::WobbleLearner wobble;                    // how much this mix moves between plays on its own (saved)
     int mixLogLines = 0;                         // (the log gets the first few hundred comparisons)
     // what FOLLOW MIX made of one play (start to stop), written to the log when it stops
     struct PassReport

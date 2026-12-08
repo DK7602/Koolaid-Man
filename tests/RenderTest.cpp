@@ -2426,6 +2426,159 @@ int main (int argc, char** argv)
         failures += fails;
     }
 
+    // ---- a tempo change, as different DAWs tell it block by block
+    {
+        int fails = 0;
+        auto fail = [&] (const juce::String& what) { std::cout << "FAIL: tempo change heard: " << what << "\n"; ++fails; };
+        const double rate = 48000.0, x = 466.0;   // 148 > 136 on bar 117's first beat
+        // 'lag' blocks: the DAW tells the new tempo that many blocks after its position started
+        // moving at it. Returns the changes heard (as hearTempo tells them) and the first guess.
+        auto hear = [&] (int block, int lag, bool stopEarly, double& firstGuess)
+        {
+            std::vector<TempoChange> told;
+            TempoChangeRefiner ref;
+            const double secs = block / rate;
+            double p = x - 3.0, lastP = p, lastBpm = 148.0;
+            std::vector<double> starts;
+            ref.start (p, 148.0);
+            firstGuess = -1.0;
+            while (p < x + 3.0)
+            {
+                // the transport runs at the real tempo (148 before x, 136 after)
+                const double atOld = p + secs * 148.0 / 60.0;
+                if (p >= x) p += secs * 136.0 / 60.0;
+                else if (atOld > x) p = x + (secs - (x - p) * 60.0 / 148.0) * 136.0 / 60.0;
+                else p = atOld;
+                starts.push_back (p);
+                const double toldAt = starts.size() > (size_t) lag ? starts[starts.size() - 1 - (size_t) lag] : x - 3.0;
+                const double bpm = toldAt >= x ? 136.0 : 148.0;
+                const double found = bpm != lastBpm ? tempoChangePoint (lastP, p, lastBpm, bpm, secs) : -1.0;
+                if (found >= 0.0 && firstGuess < 0.0) firstGuess = found;
+                if (const auto c = ref.next (p, bpm, secs, found); c.valid()) told.push_back ({ c.beat, c.bpm });
+                lastP = p;
+                lastBpm = bpm;
+                if (stopEarly && found >= 0.0) break;
+            }
+            if (const auto c = ref.flush(); c.valid()) told.push_back ({ c.beat, c.bpm });
+            return told;
+        };
+        for (int block : { 64, 512, 1024 })
+            for (int lag : { 0, 1, 4 })
+            {
+                double guess = 0.0;
+                const auto told = hear (block, lag, false, guess);
+                const juce::String what = juce::String (block) + "-sample blocks, the tempo told " + juce::String (lag) + " block(s) late";
+                if (told.size() != 1 || std::abs (told[0].beat - x) > 1.0e-4 || told[0].bpm != 136.0)
+                    fail (what + ": " + juce::String ((int) told.size()) + " change(s), at " + (told.empty() ? juce::String ("-") : juce::String (told[0].beat, 5))
+                          + " (first guess " + juce::String (guess, 4) + ")");
+                if (block == 1024 && lag == 4 && std::abs (guess - x) < 0.1)
+                    fail ("the case this is about: two blocks alone should put it a 1/16 late (" + juce::String (guess, 4) + ")");
+            }
+        // stopped right at the change: what was heard so far is told, where it was first put
+        {
+            double guess = 0.0;
+            const auto told = hear (1024, 0, true, guess);
+            if (told.size() != 1 || std::abs (told[0].beat - x) > 1.0e-3) fail ("stopped at the change");
+        }
+        // a ramp (a new tempo every block): every step is told, in order, none lost
+        {
+            TempoChangeRefiner ref;
+            const double secs = 512.0 / rate;
+            double p = 100.0, bpm = 140.0;
+            ref.start (p, bpm);
+            std::vector<TempoChange> told;
+            for (int k = 0; k < 60; ++k)
+            {
+                const double nb = k < 20 ? 140.0 - k : 120.0;
+                const double np = p + secs * bpm / 60.0;   // (the block ran at the tempo it was told)
+                const double found = nb != bpm ? tempoChangePoint (p, np, bpm, nb, secs) : -1.0;
+                if (const auto c = ref.next (np, nb, secs, found); c.valid()) told.push_back ({ c.beat, c.bpm });
+                p = np;
+                bpm = nb;
+            }
+            if (const auto c = ref.flush(); c.valid()) told.push_back ({ c.beat, c.bpm });
+            if (told.size() != 20 || told.back().bpm != 120.0 || told.front().bpm != 139.0)
+                fail ("a ramp: " + juce::String ((int) told.size()) + " steps told");
+        }
+        std::cout << "tempo change heard (DAWs that tell it late): " << (fails == 0 ? "ok" : "FAILED") << "\n";
+        failures += fails;
+    }
+
+    // ---- FOLLOW MIX: what this mix moves between plays on its own; the parts taken from a play
+    {
+        int fails = 0;
+        auto fail = [&] (const juce::String& what) { std::cout << "FAIL: mix wobble: " << what << "\n"; ++fails; };
+        WobbleLearner w;
+        BandChange c;
+        c.meanDb = 0.5; c.maxDb = 2.0; c.lowMaxDb = 1.5;
+        if (! w.changed (c, false, false) || w.changed (c, true, false)) fail ("before learning: BandChange's own limits");
+        // a mix that wobbles about 0.35 / 1.5 / 1.0 dB between plays
+        juce::Random rnd (5);
+        for (int i = 0; i < 40; ++i)
+        {
+            BandChange s;
+            s.meanDb = 0.2 + 0.3 * rnd.nextDouble();
+            s.maxDb = 0.8 + 1.4 * rnd.nextDouble();
+            s.lowMaxDb = 0.3 + 1.4 * rnd.nextDouble();
+            w.add (s);
+        }
+        const auto l = w.limits (false, false);
+        if (l.meanDb < 0.9 || l.meanDb > 1.2 || l.maxDb < 4.0 || l.maxDb > 5.0 || l.lowDb < 3.0 || l.lowDb > 3.6)
+            fail ("learned limits " + juce::String (l.meanDb, 2) + " / " + juce::String (l.maxDb, 2) + " / " + juce::String (l.lowDb, 2));
+        if (w.changed (c, false, false)) fail ("its own wobble judged a change");
+        BandChange real;   // a 1.5 dB change on a whole bar
+        real.meanDb = 1.5; real.maxDb = 2.0; real.lowMaxDb = 1.5;
+        if (! w.changed (real, true, false)) fail ("a real change of 1.5 dB missed");
+        BandChange muted;  // a part muted: one band drops a lot
+        muted.meanDb = 0.6; muted.maxDb = 9.0; muted.lowMaxDb = 1.0;
+        if (! w.changed (muted, true, false)) fail ("a muted part missed");
+        const auto warm = w.limits (true, true);
+        if (std::abs (warm.meanDb - 2.0 * w.limits (true, false).meanDb) > 1.0e-9) fail ("just after a start: twice the limits");
+        // the whole mix changed (a master EQ): real changes everywhere don't teach it to ignore the next one
+        {
+            const auto lBefore = w.limits (true, false);
+            const int n0 = w.count();
+            int taken = 0;
+            for (int i = 0; i < 60; ++i) { BandChange s; s.meanDb = 2.5; s.maxDb = 6.0; s.lowMaxDb = 4.0; taken += w.add (s) ? 1 : 0; }
+            if (taken != 0 || w.count() != n0 || std::abs (w.limits (true, false).meanDb - lBefore.meanDb) > 1.0e-9)
+                fail ("a change to the whole mix was learned as wobble (" + juce::String (taken) + " taken)");
+        }
+        // a mix that really wobbles a lot raises its limits a step at a time, up to a cap, so a
+        // part muted is still heard
+        WobbleLearner wild;
+        for (int i = 0; i < 200; ++i)
+        {
+            BandChange s;
+            s.meanDb = 1.1 + 0.4 * (i % 5) / 4.0;
+            s.maxDb = 4.0 + 1.5 * (i % 3);
+            s.lowMaxDb = 5.0 + (i % 4);
+            wild.add (s);
+        }
+        const auto lw = wild.limits (true, false);
+        if (lw.meanDb < 1.9 || lw.meanDb > 2.0 || lw.maxDb > 8.0 || lw.lowDb > 12.0)
+            fail ("a wildly wobbling mix: limits " + juce::String (lw.meanDb, 2) + " / " + juce::String (lw.maxDb, 2) + " / " + juce::String (lw.lowDb, 2));
+        WobbleLearner back;
+        back.fromText (w.toText());
+        const auto lb = back.limits (false, false);
+        if (back.count() != w.count() || std::abs (lb.meanDb - l.meanDb) > 0.02 || std::abs (lb.maxDb - l.maxDb) > 0.02)
+            fail ("saved and read back: " + juce::String (back.count()) + " comparisons");
+        for (int i = 0; i < 100; ++i) { BandChange s; s.meanDb = 0.1; s.maxDb = 0.5; s.lowMaxDb = 0.5; w.add (s); }
+        if (w.count() != WobbleLearner::window || w.limits (true, false).meanDb != 0.8) fail ("only the last comparisons count");
+
+        Spans sp;
+        addSpan (sp, 100, 200);
+        addSpan (sp, 300, 400);
+        addSpan (sp, 150, 320);   // joins them
+        addSpan (sp, 500, 600);
+        if (sp != Spans { { 100, 400 }, { 500, 600 } }) fail ("spans don't join");
+        if (spanOverlap (sp, 350, 550) != 100) fail ("span overlap");
+        if (movedSpans (sp, -150, 420) != Spans { { 0, 250 }, { 350, 420 } }) fail ("moved spans");
+        if (movedSpans (sp, 0, 10000, 2.0) != Spans { { 200, 800 }, { 1000, 1200 } }) fail ("scaled spans");
+        if (spansFromText (spansToText (sp)) != sp || spansFromText ("junk;5:x;7:9") != Spans { { 7, 9 } }) fail ("spans as text");
+        std::cout << "mix wobble and parts from a play: " << (fails == 0 ? "ok" : "FAILED") << "\n";
+        failures += fails;
+    }
+
     std::cout << (failures == 0 ? "ALL TESTS PASSED" : "FAILURES: " + juce::String (failures)) << "\n";
     return failures == 0 ? 0 : 1;
 }

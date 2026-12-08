@@ -1,5 +1,6 @@
 #include "MixCompare.h"
 #include <juce_dsp/juce_dsp.h>
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -103,6 +104,81 @@ BandChange bandChange (const float* const* heard, const float* const* song, int 
     }
     r.meanDb = counted > 0 ? sum / counted : 0.0;
     return r;
+}
+
+bool WobbleLearner::add (const BandChange& c)
+{
+    const std::array<float, 3> v { (float) c.meanDb, (float) c.maxDb, (float) c.lowMaxDb };
+    if (! std::isfinite (v[0]) || ! std::isfinite (v[1]) || ! std::isfinite (v[2])) return false;
+    // well over what it allows now is a real change, not wobble: left out, so changing the whole
+    // mix doesn't teach it to let the next change through (a mix that really wobbles more still
+    // raises the limits, a step at a time)
+    const auto l = limits (true, false);
+    if (c.meanDb > 1.5 * l.meanDb || c.maxDb > 1.5 * l.maxDb || c.lowMaxDb > 1.5 * l.lowDb) return false;
+    if ((int) seen.size() < window) seen.push_back (v);
+    else seen[next] = v;
+    next = (next + 1) % (size_t) window;
+    return true;
+}
+
+WobbleLearner::Limits WobbleLearner::limits (bool againstAPlay, bool warming) const
+{
+    // BandChange's own: changed() against the file, changedLoosely() against a play
+    const bool loose = againstAPlay || warming;
+    Limits l { loose ? 0.8 : 0.3, loose ? 3.0 : 1.2, loose ? 6.0 : 3.0 };
+    if ((int) seen.size() >= enough)
+    {
+        // three times the typical (median) wobble: one bar in thirty or so of this mix's own
+        // wobble still goes over, a real change of a dB or more on a whole bar doesn't get under.
+        // At most 2 / 8 / 12 dB, so a mix that wobbles wildly still hears a part muted
+        auto median = [this] (int k)
+        {
+            std::vector<float> v;
+            v.reserve (seen.size());
+            for (const auto& s : seen) v.push_back (s[(size_t) k]);
+            std::nth_element (v.begin(), v.begin() + (std::ptrdiff_t) (v.size() / 2), v.end());
+            return (double) v[v.size() / 2];
+        };
+        l.meanDb = juce::jmax (l.meanDb, juce::jmin (2.0, 3.0 * median (0)));
+        l.maxDb = juce::jmax (l.maxDb, juce::jmin (8.0, 3.0 * median (1)));
+        l.lowDb = juce::jmax (l.lowDb, juce::jmin (12.0, 3.0 * median (2)));
+    }
+    if (warming) { l.meanDb *= 2.0; l.maxDb *= 2.0; l.lowDb *= 2.0; }
+    return l;
+}
+
+juce::String WobbleLearner::toText() const
+{
+    juce::StringArray parts;
+    for (size_t i = 0; i < seen.size(); ++i)
+    {
+        // oldest first, so it comes back in the same order
+        const auto& v = seen[(seen.size() < (size_t) window ? i : (next + i) % seen.size())];
+        parts.add (juce::String (v[0], 2) + ":" + juce::String (v[1], 2) + ":" + juce::String (v[2], 2));
+    }
+    return parts.joinIntoString (";");
+}
+
+void WobbleLearner::fromText (const juce::String& text)
+{
+    clear();
+    for (const auto& part : juce::StringArray::fromTokens (text, ";", ""))
+    {
+        const auto f = juce::StringArray::fromTokens (part, ":", "");
+        if (f.size() != 3) continue;
+        BandChange c;
+        c.meanDb = f[0].getDoubleValue();
+        c.maxDb = f[1].getDoubleValue();
+        c.lowMaxDb = f[2].getDoubleValue();
+        if (c.meanDb >= 0.0 && c.maxDb >= 0.0 && c.lowMaxDb >= 0.0 && std::isfinite (c.meanDb + c.maxDb + c.lowMaxDb))
+        {
+            // (as it was saved: what was left out then stays out)
+            const std::array<float, 3> v { (float) c.meanDb, (float) c.maxDb, (float) c.lowMaxDb };
+            if ((int) seen.size() < window) seen.push_back (v);
+            else seen[next] = v;
+            next = (next + 1) % (size_t) window;
+        }
+    }
 }
 
 LagCurve lagCurve (const float* const* heard, int numHeard, int n, const float* const* song, int numSong,

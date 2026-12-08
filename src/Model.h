@@ -205,6 +205,17 @@ bool moveHasRamp (const Move&);
 double shapeCurve (const Move&, double t, double autoPow);
 
 //==============================================================================
+/** Sample ranges [start, end), sorted and not overlapping. */
+using Spans = std::vector<std::pair<juce::int64, juce::int64>>;
+void addSpan (Spans&, juce::int64 start, juce::int64 end);
+/** How many samples of [start, end) the spans cover. */
+juce::int64 spanOverlap (const Spans&, juce::int64 start, juce::int64 end) noexcept;
+/** The spans moved by 'by' samples (and scaled by 'scale' first), kept within [0, length). */
+Spans movedSpans (const Spans&, juce::int64 by, juce::int64 length, double scale = 1.0);
+/** "a:b;c:d" and back (saved with the project). */
+juce::String spansToText (const Spans&);
+Spans spansFromText (const juce::String&);
+
 struct ClipData
 {
     juce::AudioBuffer<float> audio;   // at engineRate
@@ -218,6 +229,7 @@ struct ClipData
     int version = 0;
     struct Patch { int version = 0; juce::int64 start = 0, end = 0; };
     std::vector<Patch> patches;       // the lineage's patches so far (oldest first, the last 256)
+    Spans fromPlays;                  // every part taken in from a play (kept with the project, unlike patches)
     /** True when samples [start, end) are the same here as in 'older' (an earlier copy). */
     bool sameRangeAs (const ClipData& older, juce::int64 start, juce::int64 end) const;
 };
@@ -363,6 +375,33 @@ double tempoBeatAtSeconds (double bpm, const std::vector<TempoChange>&, double s
     the next one, 'seconds' later, at beat p1 at bpm1. Snapped to the nearest 1/16 when one is
     that close (tempo-track points sit on the grid). */
 double tempoChangePoint (double p0, double p1, double bpm0, double bpm1, double seconds) noexcept;
+
+/** Where a tempo change lies, measured over more than the two audio blocks around it. Some DAWs
+    tell the new tempo a block or more after their position started moving at it, or move the
+    position at the change in a way two blocks can't explain: a change put a 1/16 off makes
+    everything after it a few milliseconds out. What the transport did from the last block that
+    ran evenly before the change to blocks well after it says where the change really is, so a
+    change is held back until then (about 0.2 s). Fed block by block on the audio thread. */
+class TempoChangeRefiner
+{
+public:
+    struct Change { double beat = -1.0, bpm = 0.0; bool valid() const noexcept { return beat >= 0.0; } };
+    /** Playing starts (or jumps) here. */
+    void start (double ppq, double bpm) noexcept;
+    /** The next block starts at 'ppq' with 'bpm'; the block before it lasted 'seconds'. 'found' is
+        where a change between the two was put (< 0: the tempo didn't change). Returns a change
+        that's now settled, with where it really is. */
+    Change next (double ppq, double bpm, double seconds, double found) noexcept;
+    /** The change still being measured (playing stopped or jumped), where it was first put. */
+    Change flush() noexcept;
+    bool holding() const noexcept { return pendingAt >= 0.0; }
+
+private:
+    double lastPpq = 0.0, lastBpm = 0.0;
+    double anchorPpq = 0.0, anchorBpm = 0.0, sinceAnchor = 0.0;   // where the transport last ran evenly
+    double pendingAt = -1.0, pendingFrom = 0.0, pendingTo = 0.0, pendingAfter = 0.0;
+    int evenSince = 0;
+};
 
 /** What one stretch of playback heard of the DAW's tempo track: from beat 'from' to 'to', starting at
     'startBpm', with these changes along the way (beats on the DAW's timeline, in quarter notes). */

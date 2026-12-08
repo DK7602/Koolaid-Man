@@ -652,6 +652,67 @@ double tempoBeatAtSeconds (double bpm, const std::vector<TempoChange>& changes, 
     return at + (seconds - sec) * t / 60.0;
 }
 
+void addSpan (Spans& spans, juce::int64 start, juce::int64 end)
+{
+    if (end <= start) return;
+    Spans out;
+    out.reserve (spans.size() + 1);
+    bool placed = false;
+    for (const auto& [a, b] : spans)
+    {
+        if (b < start) { out.push_back ({ a, b }); continue; }
+        if (a > end)
+        {
+            if (! placed) { out.push_back ({ start, end }); placed = true; }
+            out.push_back ({ a, b });
+            continue;
+        }
+        start = juce::jmin (start, a);   // touching or overlapping: one span
+        end = juce::jmax (end, b);
+    }
+    if (! placed) out.push_back ({ start, end });
+    spans = std::move (out);
+}
+
+juce::int64 spanOverlap (const Spans& spans, juce::int64 start, juce::int64 end) noexcept
+{
+    juce::int64 n = 0;
+    for (const auto& [a, b] : spans)
+        if (b > start && a < end) n += juce::jmin (b, end) - juce::jmax (a, start);
+    return n;
+}
+
+Spans movedSpans (const Spans& spans, juce::int64 by, juce::int64 length, double scale)
+{
+    Spans out;
+    for (const auto& [a, b] : spans)
+    {
+        const auto s = juce::jmax<juce::int64> (0, (juce::int64) std::llround ((double) a * scale) + by);
+        const auto e = juce::jmin (length, (juce::int64) std::llround ((double) b * scale) + by);
+        addSpan (out, s, e);
+    }
+    return out;
+}
+
+juce::String spansToText (const Spans& spans)
+{
+    juce::StringArray parts;
+    for (const auto& [a, b] : spans) parts.add (juce::String (a) + ":" + juce::String (b));
+    return parts.joinIntoString (";");
+}
+
+Spans spansFromText (const juce::String& text)
+{
+    Spans out;
+    for (const auto& part : juce::StringArray::fromTokens (text, ";", ""))
+    {
+        const auto a = part.upToFirstOccurrenceOf (":", false, false).trim(), b = part.fromFirstOccurrenceOf (":", false, false).trim();
+        if (a.isEmpty() || b.isEmpty() || ! a.containsOnly ("0123456789") || ! b.containsOnly ("0123456789")) continue;
+        addSpan (out, a.getLargeIntValue(), b.getLargeIntValue());
+    }
+    return out;
+}
+
 juce::uint64 newClipLineage()
 {
     static std::atomic<juce::uint64> next { 1 };
@@ -683,6 +744,83 @@ double tempoChangePoint (double p0, double p1, double bpm0, double bpm1, double 
     const double q = std::round (x * 4.0) / 4.0;
     if (q >= p0 - tol && q <= p1 + tol) return q;
     return std::round (x * 1024.0) / 1024.0;
+}
+
+void TempoChangeRefiner::start (double ppq, double bpm) noexcept
+{
+    lastPpq = anchorPpq = ppq;
+    lastBpm = anchorBpm = bpm;
+    sinceAnchor = 0.0;
+    pendingAt = -1.0;
+    evenSince = 0;
+}
+
+TempoChangeRefiner::Change TempoChangeRefiner::flush() noexcept
+{
+    Change c;
+    if (pendingAt >= 0.0) c = { pendingAt, pendingTo };
+    pendingAt = -1.0;
+    return c;
+}
+
+TempoChangeRefiner::Change TempoChangeRefiner::next (double ppq, double bpm, double seconds, double found) noexcept
+{
+    Change out;
+    // (a DAW's position is a double worked out from its sample count: ran evenly means to a
+    // fraction of a sample, so a change that starts right at the end of a block isn't missed)
+    const bool even = std::abs (ppq - (lastPpq + seconds * lastBpm / 60.0)) < 2.0e-5;
+    sinceAnchor += seconds;
+    if (found >= 0.0)
+    {
+        // a second change before the first was measured (a ramp): that one stays where it was
+        // put, and this one is measured from the block before it
+        if (pendingAt >= 0.0) out = flush();
+        if (out.valid() || std::abs (anchorBpm - lastBpm) > 1.0e-9)
+        {
+            anchorPpq = lastPpq;
+            anchorBpm = lastBpm;
+            sinceAnchor = seconds;
+        }
+        pendingAt = found;
+        pendingFrom = lastBpm;
+        pendingTo = bpm;
+        pendingAfter = 0.0;
+        evenSince = 0;
+    }
+    else if (pendingAt >= 0.0)
+    {
+        pendingAfter += seconds;
+        evenSince = even ? evenSince + 1 : 0;
+        if ((evenSince >= 3 && pendingAfter >= 0.15) || pendingAfter > 2.0)
+        {
+            // seconds since the anchor = (x - anchor) at the old tempo + (now - x) at the new one
+            double x = pendingAt;
+            const double a = 60.0 / pendingFrom, b = 60.0 / pendingTo;
+            if (evenSince >= 3 && std::abs (a - b) > 1.0e-9)
+            {
+                const double m = (sinceAnchor + anchorPpq * a - ppq * b) / (a - b);
+                if (m >= anchorPpq - 1.0e-6 && m <= ppq)
+                {
+                    const double q = std::round (m * 4.0) / 4.0;
+                    x = std::abs (q - m) < 0.002 ? q : std::round (m * 4096.0) / 4096.0;
+                }
+            }
+            out = { x, pendingTo };
+            pendingAt = -1.0;
+            anchorPpq = ppq;
+            anchorBpm = bpm;
+            sinceAnchor = 0.0;
+        }
+    }
+    else if (even || sinceAnchor > 2.0)
+    {
+        anchorPpq = ppq;   // (a DAW whose position never runs quite evenly: start again now and then)
+        anchorBpm = bpm;
+        sinceAnchor = 0.0;
+    }
+    lastPpq = ppq;
+    lastBpm = bpm;
+    return out;
 }
 
 void TempoLearner::start (double ppq, double bpm)

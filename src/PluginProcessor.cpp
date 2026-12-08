@@ -605,6 +605,7 @@ void KoolaidProcessor::hearTempo (bool isPlaying, double ppq, double bpm, int nu
         if (! tlPlaying)
         {
             pushTempo (tempoStart, ppq, bpm);
+            tlRefiner.start (ppq, bpm);
             tlPlaying = true;
             tlSinceReport = 0.0;
         }
@@ -617,19 +618,27 @@ void KoolaidProcessor::hearTempo (bool isPlaying, double ppq, double bpm, int nu
             const double tol = 0.02 + 0.05 * (hi - tlPpq);
             if (ppq < lo - tol || ppq > hi + tol)
             {
+                if (const auto c = tlRefiner.flush(); c.valid()) pushTempo (tempoChange, c.beat, c.bpm);
                 pushTempo (tempoEnd, atOld, tlBpm);   // a jump (loop, locate): a new stretch
                 pushTempo (tempoStart, ppq, bpm);
+                tlRefiner.start (ppq, bpm);
                 tlSinceReport = 0.0;
             }
-            else if (bpm != tlBpm)
+            else
             {
-                pushTempo (tempoChange, km::tempoChangePoint (tlPpq, ppq, tlBpm, bpm, t), bpm);
-                tlSinceReport = 0.0;
-            }
-            else if ((tlSinceReport += t) > 0.1)
-            {
-                pushTempo (tempoProgress, ppq, bpm);
-                tlSinceReport = 0.0;
+                // a change is told once it's clear where it lies (see TempoChangeRefiner); until
+                // then no progress either (it would say the new tempo without the change)
+                const double found = bpm != tlBpm ? km::tempoChangePoint (tlPpq, ppq, tlBpm, bpm, t) : -1.0;
+                if (const auto c = tlRefiner.next (ppq, bpm, t, found); c.valid())
+                {
+                    pushTempo (tempoChange, c.beat, c.bpm);
+                    tlSinceReport = 0.0;
+                }
+                else if (! tlRefiner.holding() && (tlSinceReport += t) > 0.1)
+                {
+                    pushTempo (tempoProgress, ppq, bpm);
+                    tlSinceReport = 0.0;
+                }
             }
         }
         tlPpq = ppq;
@@ -639,6 +648,7 @@ void KoolaidProcessor::hearTempo (bool isPlaying, double ppq, double bpm, int nu
     }
     if (tlPlaying)
     {
+        if (const auto c = tlRefiner.flush(); c.valid()) pushTempo (tempoChange, c.beat, c.bpm);
         pushTempo (tempoEnd, tlPpq + tlSeconds * tlBpm / 60.0, tlBpm);
         tlPlaying = false;
     }
@@ -808,6 +818,17 @@ void KoolaidProcessor::takeInMix()
     if (const int offset = model.clipStartBar - model.firstBar;
         offset != alignOffsetSeen || (music != nullptr && music->lineage != alignLineageSeen))
     {
+        // A new copy of the song (loaded again, or LINE IT UP moved its audio): its versions count
+        // from 0 again, and what was measured against the old copy is in the wrong place. The
+        // transitions waiting to be played again still are, against this copy as it is now.
+        // (A first update of a copy gives it a lineage too, but carries on from its version.)
+        if (music != nullptr && music->lineage != alignLineageSeen && music->version == 0)
+        {
+            for (auto& [id, v] : replayVersion) v = music->version;
+            cleanHeard.clear();
+            readyPatches.clear();
+            takes.clear();
+        }
         alignOffsetSeen = offset;
         alignLineageSeen = music != nullptr ? music->lineage : 0;
         heldTakes.clear();
@@ -1043,11 +1064,12 @@ void KoolaidProcessor::judgeTake (const BarTake& t, bool waveChanged)
         // Against bars that were themselves taken in from a play, or right after the DAW started
         // or jumped mid-song (reverb and delay tails still building up), what a mix's effects
         // move from one play to the next isn't a change
-        const bool fromAPlay = std::any_of (music->patches.begin(), music->patches.end(),
-                                            [&] (const ClipData::Patch& p) { return juce::jmin (p.end, t.to) - juce::jmax (p.start, t.from) > n / 2; });
+        const bool fromAPlay = km::spanOverlap (music->fromPlays, t.from, t.to) > n / 2;
         const bool warming = t.from < warmUntil;
-        const bool loosely = fromAPlay || warming;
-        changed = loosely ? bc.changedLoosely() : bc.changed();
+        // how much this mix moves between plays on its own, learned from bars against a play
+        const auto lim = wobble.limits (fromAPlay, warming);
+        changed = wobble.changed (bc, fromAPlay, warming);
+        if (fromAPlay && ! warming) wobble.add (bc);
         if (! changed) { ++followStatus.wobbleBars; ++pass.wobble; }
         if (mixLogLines < 400)
         {
@@ -1058,7 +1080,8 @@ void KoolaidProcessor::judgeTake (const BarTake& t, bool waveChanged)
                              + ": samples differ by " + juce::String (waveDb, 1) + " dB; bands moved " + juce::String (bc.meanDb, 2)
                              + " dB on average, " + juce::String (bc.maxDb, 2) + " dB at most, bass " + juce::String (bc.lowMaxDb, 2)
                              + " dB (band " + juce::String (bc.band) + ")" + (fromAPlay ? ", against a play" : "")
-                             + (warming ? ", just after the start" : "") + " -> "
+                             + (warming ? ", just after the start" : "") + "; limits " + juce::String (lim.meanDb, 2) + " / "
+                             + juce::String (lim.maxDb, 1) + " / " + juce::String (lim.lowDb, 1) + " dB -> "
                              + (changed ? "changed" : "same sound (effects that vary each pass), kept"));
         }
     }
@@ -1370,11 +1393,15 @@ void KoolaidProcessor::shiftSong (juce::int64 r)
         if (r > 0) clip->audio.copyFrom (ch, 0, old->audio, ch, (int) r, (int) (len - r));
         else       clip->audio.copyFrom (ch, (int) -r, old->audio, ch, 0, (int) len);
     }
+    // the bars already taken in from a play move with the audio (they're still what the DAW plays,
+    // and judged as such: see judgeTake)
+    clip->fromPlays = km::movedSpans (old->fromPlays, -r, newLen);
     // the copy saved with the project
     auto src = std::make_shared<SourceAudio>();
     src->name = musicSource != nullptr ? musicSource->name : clip->name;
     src->sampleRate = clip->sampleRate;
     src->audio.makeCopyOf (clip->audio);
+    src->fromPlays = clip->fromPlays;
     musicSource = src;
     model.music = clip;
 }
@@ -1432,6 +1459,7 @@ void KoolaidProcessor::applyMixPatches()
         for (int ch = 0; ch < clip->audio.getNumChannels(); ++ch)
             clip->audio.copyFrom (ch, (int) a, p.audio, juce::jmin (ch, p.audio.getNumChannels() - 1), 0, (int) (b - a));
         clip->patches.push_back ({ clip->version, a, b });
+        km::addSpan (clip->fromPlays, a, b);
         lo = juce::jmin (lo, a);
         hi = juce::jmax (hi, b);
         followStatus.barsUpdated += juce::jmax (1, (int) std::lround (model.sampleToBeat ((double) (b - a), clip->sampleRate) / model.beatsPerBar()));
@@ -1448,6 +1476,7 @@ void KoolaidProcessor::applyMixPatches()
     src->name = musicSource != nullptr ? musicSource->name : clip->name;
     src->sampleRate = clip->sampleRate;
     src->audio.makeCopyOf (clip->audio);
+    src->fromPlays = clip->fromPlays;
     musicSource = src;
     model.music = clip;
 
@@ -1669,6 +1698,7 @@ ClipPtr KoolaidProcessor::makeClip (const SourcePtr& src) const
     if (std::abs (src->sampleRate - engineRate) < 0.5)
     {
         clip->audio.makeCopyOf (src->audio);
+        clip->fromPlays = src->fromPlays;
         return clip;
     }
     const double ratio = src->sampleRate / engineRate;
@@ -1683,6 +1713,7 @@ ClipPtr KoolaidProcessor::makeClip (const SourcePtr& src) const
         juce::WindowedSincInterpolator interp;
         interp.process (ratio, padded.data(), clip->audio.getWritePointer (ch), outN);
     }
+    clip->fromPlays = km::movedSpans (src->fromPlays, 0, outN, 1.0 / ratio);
     return clip;
 }
 
@@ -2083,6 +2114,7 @@ void KoolaidProcessor::getStateInformation (juce::MemoryBlock& destData)
     t.setProperty ("snap", settings.snap, nullptr);
     t.setProperty ("rollStyle", settings.rollStyle, nullptr);
     t.setProperty ("followMix", settings.followMix, nullptr);
+    t.setProperty ("mixWobble", wobble.toText(), nullptr);
     t.setProperty ("previewLevel", outputParam->get(), nullptr);
     t.setProperty ("syncPreview", syncParam->get(), nullptr);
     t.setProperty ("buildAmount", buildParam->get(), nullptr);
@@ -2166,6 +2198,8 @@ void KoolaidProcessor::getStateInformation (juce::MemoryBlock& destData)
         a.setProperty ("slot", key, nullptr);
         a.setProperty ("name", src->name, nullptr);
         a.setProperty ("flac", encodedAudio (src), nullptr);
+        if (! src->fromPlays.empty())
+            a.setProperty ("fromPlays", km::spansToText (src->fromPlays), nullptr);
         t.appendChild (a, nullptr);
     }
 
@@ -2247,6 +2281,7 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
     settings.snap = juce::jlimit (0, 2, (int) t.getProperty ("snap", 1));
     settings.rollStyle = juce::jlimit (0, rollStyleNames().size() - 1, (int) t.getProperty ("rollStyle", 0));
     setFollowMix ((bool) t.getProperty ("followMix", false));
+    wobble.fromText (t.getProperty ("mixWobble").toString());
     *outputParam = (float) num ("previewLevel", 0.0, -24.0, 12.0);
     *syncParam = (bool) t.getProperty ("syncPreview", true);
     *buildParam = (float) num ("buildAmount", 100.0, 0.0, 100.0);
@@ -2349,6 +2384,7 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
             auto s = decodeFlac (*mb, c.getProperty ("name").toString());
             if (s != nullptr)
             {
+                s->fromPlays = km::spansFromText (c.getProperty ("fromPlays").toString());
                 // remember the FLAC we just read, so the next save doesn't encode it again
                 const juce::ScopedLock sl (flacLock);
                 flacCache.push_back ({ s, *mb });

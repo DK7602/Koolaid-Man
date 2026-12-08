@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <utility>
 #include <vector>
@@ -30,6 +31,38 @@ struct BandChange
     bool changedLoosely() const noexcept { return meanDb > 0.8 || maxDb > 3.0 || lowMaxDb > 6.0; }
 };
 BandChange bandChange (const float* const* heard, const float* const* song, int numChannels, int numSamples, double sampleRate, double floorDb = -40.0);
+
+/** How much a mix moves between plays on its own (chorus and LFOs that never play the same
+    twice, random modulation, reverb that depends on what came before), learned from bars
+    compared against bars that were themselves taken in from a play: a change has to be clearly
+    more than this mix's own wobble, not just more than a typical mix's. */
+class WobbleLearner
+{
+public:
+    struct Limits { double meanDb = 0.0, maxDb = 0.0, lowDb = 0.0; };
+    static constexpr int window = 48;    // the last comparisons it goes by
+    static constexpr int enough = 8;     // before this many, BandChange's own limits
+    /** A bar heard against one taken in from a play, in line, not just after a start. Returns
+        false when it was left out (far more than the wobble so far: a real change). */
+    bool add (const BandChange&);
+    /** Against the loaded file or a bar taken from a play; right after the DAW started or jumped
+        (tails still building up) twice as much. Never below BandChange's own limits. */
+    Limits limits (bool againstAPlay, bool warming) const;
+    bool changed (const BandChange& c, bool againstAPlay, bool warming) const
+    {
+        const auto l = limits (againstAPlay, warming);
+        return c.meanDb > l.meanDb || c.maxDb > l.maxDb || c.lowMaxDb > l.lowDb;
+    }
+    int count() const noexcept { return (int) seen.size(); }
+    void clear() { seen.clear(); next = 0; }
+    /** Saved with the project, so a reopened project knows its mix. */
+    juce::String toText() const;
+    void fromText (const juce::String&);
+
+private:
+    std::vector<std::array<float, 3>> seen;   // mean, max, bass (a ring)
+    size_t next = 0;
+};
 
 /** FOLLOW MIX: where in Koolaid Man's copy of the song is what came in?
     The normalised cross-correlation (1 = the same audio, 0 = nothing alike) of 'heard'

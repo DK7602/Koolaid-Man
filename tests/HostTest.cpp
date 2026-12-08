@@ -808,6 +808,19 @@ public:
             const bool flagged = ! q.getFollowStatus().replay.empty();
             q.markFollowUpToDate();
             check (flagged && q.getFollowStatus().replay.empty() && ! q.getFollowStatus().missed, "FOLLOW MIX: Mark Up To Date clears PLAY AGAIN");
+
+            // the song loaded again while a transition says PLAY AGAIN (after many updates): the new
+            // copy's versions count from 0, and one play of the mix as it is clears it
+            passWith (chorus (3.3, [] (double beat) { return beat >= 22.0 && beat < 26.0 ? 0.6f : 1.0f; }));
+            const bool waiting = ! q.getFollowStatus().replay.empty() && q.getModel().music->version > 2;
+            {
+                juce::String err;
+                q.loadAudioFile (wav, 0, err);
+            }
+            waitForRender (q);
+            pass (flat);   // (the mix as the file has it)
+            check (waiting && q.getFollowStatus().replay.empty(),
+                   "FOLLOW MIX: the song loaded again while a transition says PLAY AGAIN: one play clears it");
             q.setPlayHead (nullptr);
             q.releaseResources();
         }
@@ -1114,17 +1127,23 @@ public:
             juce::MidiBuffer mb;
             const double clipPpq = (q.getModel().clipStartBar - q.getModel().firstBar) * 4.0;
             const double change = clipPpq + 8.0, blockSec = 512.0 / 48000.0;
-            auto play = [&] (double from, double to)
+            // 'late': the DAW tells the new tempo that many blocks after its position started
+            // moving at it (Cubase was seen to)
+            auto play = [&] (double from, double to, int late = 0)
             {
                 double ppq = from;
                 int k = 0;
+                std::vector<double> starts;
                 while (ppq < to)
                 {
-                    const double bpm = ppq < change ? 130.0 : 110.0;
+                    starts.push_back (ppq);
+                    const double told = starts.size() > (size_t) late ? starts[starts.size() - 1 - (size_t) late] : from;
+                    const double bpm = told < change ? 130.0 : 110.0;
                     tph.set (ppq, true, bpm);
                     b.clear();
                     q.processBlock (b, mb);
-                    const double atOld = ppq + blockSec * bpm / 60.0;
+                    const double realBpm = ppq < change ? 130.0 : 110.0;
+                    const double atOld = ppq + blockSec * realBpm / 60.0;
                     ppq = (ppq < change && atOld > change) ? change + (blockSec - (change - ppq) * 60.0 / 130.0) * 110.0 / 60.0 : atOld;
                     if (++k % 40 == 0) pump (5);   // the message thread keeps up as it would in a DAW
                 }
@@ -1169,6 +1188,13 @@ public:
             KoolaidProcessor q2;
             q2.setStateInformation (st.getData(), (int) st.getSize());
             check (q2.getModel().tempoChanges == m.tempoChanges && q2.getModel().bpm == m.bpm, "the tempo map is saved with the project");
+            for (int late : { 3, 9 })
+            {
+                play (clipPpq + 2.0, clipPpq + 16.0, late);
+                check (m.tempoChanges.size() == 1 && std::abs (m.tempoChanges[0].beat - 8.0) < 1.0e-6,
+                       "a DAW that tells the new tempo " + juce::String (late) + " blocks late: the change still lands on the bar"
+                           + (m.tempoChanges.empty() ? juce::String() : " (at beat " + juce::String (m.tempoChanges[0].beat, 4) + ")"));
+            }
             q.setPlayHead (nullptr);
             q.releaseResources();
         }
