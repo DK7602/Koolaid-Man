@@ -229,7 +229,7 @@ KoolaidEditor::KoolaidEditor (KoolaidProcessor& p) : AudioProcessorEditor (p), p
         askNumber ("TEMPO", "Tempo of the audio (BPM):", juce::String (proc.getModel().bpm, 2), [this] (const juce::String& s)
         {
             const double v = s.getDoubleValue();
-            if (v >= 40.0 && v <= 250.0) { proc.getModel().bpm = v; zoneEdited(); }
+            if (v >= 40.0 && v <= 250.0) { proc.getModel().bpm = v; proc.noteTempoEdit ("set by hand to " + s.trim()); zoneEdited(); }
         });
     };
     tempoBox.setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
@@ -237,6 +237,7 @@ KoolaidEditor::KoolaidEditor (KoolaidProcessor& p) : AudioProcessorEditor (p), p
     {
         auto& m = proc.getModel();
         m.tempoSync = ! m.tempoSync;
+        proc.noteTempoEdit (m.tempoSync ? "SYNC switched on" : "SYNC switched off");
         zoneEdited();
     };
     syncBtn.setTooltip ("SYNC: follow your DAW's tempo and time signature. Turn off to set the tempo by hand (drag / double-click the number).");
@@ -260,6 +261,7 @@ KoolaidEditor::KoolaidEditor (KoolaidProcessor& p) : AudioProcessorEditor (p), p
             {
                 // one tempo again (the one at the start); a tempo track is learned again as the DAW plays
                 proc.getModel().tempoChanges.clear();
+                proc.noteTempoEdit ("the tempo changes forgotten");
                 zoneEdited();
                 return;
             }
@@ -625,6 +627,18 @@ void KoolaidEditor::timerCallback()
         {
             shownOutOfLine = fs.outOfLineSerial;
             askToLineUp();
+        }
+        if (fs.tempoSlipSerial != shownTempoSlip)
+        {
+            shownTempoSlip = fs.tempoSlipSerial;
+            auto txt = [] (double v) { return juce::String (v, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd ("."); };
+            const bool syncOn = proc.getModel().tempoSync;
+            const bool sameBpm = std::abs (fs.slipOurBpm - fs.slipDawBpm) < 0.01;
+            waveform.showMessage ((sameBpm ? "TEMPO MAP DOESN'T MATCH YOUR DAW'S AT " + fs.slipBar
+                                           : "TEMPO AT " + fs.slipBar + ": KOOLAID MAN HAS " + txt (fs.slipOurBpm) + ", YOUR DAW " + txt (fs.slipDawBpm))
+                                      + (syncOn ? ". TRANSITIONS THERE ARE MUTED THIS PLAY - PLAY FROM BEFORE THE TEMPO CHANGE TO LEARN IT"
+                                                : ". TURN SYNC ON (TRANSITIONS THERE ARE MUTED UNTIL THEY MATCH)"),
+                                  9000);
         }
     }
 

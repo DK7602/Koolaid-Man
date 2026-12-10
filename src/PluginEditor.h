@@ -224,6 +224,7 @@ private:
     bool lastPlaying = false, lastSync = false, lastCapture = false, lastCapturing = false;
     juce::String lastFollowKey, lastTempoText;
     int shownOutOfLine = 0;          // the out-of-line finding last asked about
+    int shownTempoSlip = 0;          // the tempo mismatch last told about
     void askToLineUp();
     double lastBpm = -1.0;
     int flashCountdown = 0;

@@ -1052,6 +1052,63 @@ public:
             tryLead (-(int) std::lround (spbA * 0.5), "a song file that starts half a beat into the song (it played early)");
             tryLead (100, "a song file 100 samples late");
             tryLead ((int) std::lround (spbA), "a beat late, in a mix with a chorus that never plays the same twice", true);
+
+            // a whole bar (and a bit) late, with the song starting on the project's first bar: it
+            // can't start a bar earlier, so its audio moves (not just the bar numbers)
+            {
+                const int lead = (int) std::lround (4.0 * spbA) + 300;
+                const auto f = fileWith (lead, false);
+                KoolaidProcessor q;
+                q.setRateAndBufferSizeDetails (sr, 512);
+                q.prepareToPlay (sr, 512);
+                juce::String er;
+                q.loadAudioFile (f, 0, er);
+                auto& m = q.getModel();
+                m.bpm = bpmA;
+                m.tempoSync = false;
+                m.clipStartBar = 1;
+                m.firstBar = 1;
+                m.zoneStart = 24.0;
+                m.zoneEnd = 32.0;
+                q.modelChanged (false);
+                waitForRender (q);
+                q.setFollowMix (true);
+                FakePlayHead fph;
+                q.setPlayHead (&fph);
+                juce::MidiBuffer mb;
+                auto play = [&]
+                {
+                    juce::AudioBuffer<float> b (2, 512);
+                    for (int pos = 0; pos + 512 <= n; pos += 512)
+                    {
+                        fph.set (pos / spbA, true, bpmA);
+                        for (int ch = 0; ch < 2; ++ch) b.copyFrom (ch, 0, song, ch, pos, 512);
+                        q.processBlock (b, mb);
+                        if ((pos / 512) % 40 == 0) pump (5);
+                    }
+                    fph.set (n / spbA, false, bpmA);
+                    q.processBlock (b, mb);
+                    pump (300);
+                };
+                play();
+                const auto& fs = q.getFollowStatus();
+                const int k = fs.outOfLineBars;
+                const auto r = fs.outOfLineSamples;
+                const auto msg = q.lineUpWithProject();
+                bool same = m.music != nullptr && m.music->audio.getNumSamples() >= n;
+                for (int i = 0; same && i < n; i += 997)
+                    same = m.music->audio.getSample (0, i) == song.getSample (0, i);
+                check (k == 1 && std::abs (r - 300) <= 1 && same && m.clipStartBar == 1 && m.firstBar == 1,
+                       "LINE UP: a bar and 300 samples late, starting on bar 1: found (" + juce::String (k) + " bar, " + juce::String (r)
+                           + " samples), the audio moved and the bar numbers kept (start bar " + juce::String (m.clipStartBar) + ", bars from "
+                           + juce::String (m.firstBar) + "; " + msg + ")");
+                waitForRender (q);
+                play();
+                check (! fs.isOutOfLine(), "...played again: in line");
+                q.setPlayHead (nullptr);
+                q.releaseResources();
+                f.deleteFile();
+            }
         }
 
         // ---- FOLLOW MIX: a tempo change a 1/16 off in Koolaid Man's map (148 > 136, as Cubase
@@ -1229,6 +1286,159 @@ public:
                        + m.tempoText() + (m.tempoChanges.empty() ? juce::String() : " at beat " + juce::String (m.tempoChanges[0].beat, 4)));
             q.setPlayHead (nullptr);
             q.releaseResources();
+            f.deleteFile();
+        }
+
+        // ---- the in-sync preview never jumps a few samples block after block (that crackles):
+        //      a DAW that tells a tempo change late is played through smoothly, and where Koolaid
+        //      Man's tempo isn't the DAW's at all its transitions are left out (the DAW's audio plays)
+        {
+            const double bA = 148.0, bB = 136.0, spbA = sr * 60.0 / bA, spbB = sr * 60.0 / bB;
+            const double sChange = 32.0 * spbA;
+            const int n = (int) (sChange + 40.0 * spbB);
+            auto ppqAt = [&] (double i) { return i < sChange ? i / spbA : 32.0 + (i - sChange) / spbB; };
+            juce::AudioBuffer<float> song (2, n);
+            {
+                juce::Random rr (5);
+                for (int i = 0; i < n; ++i)
+                {
+                    const double pq = ppqAt (i), ph = pq - std::floor (pq);
+                    const float hit = ph < 0.2 ? (float) (std::sin (ph * 260.0) * (1.0 - ph / 0.2)) : 0.0f;
+                    for (int ch = 0; ch < 2; ++ch)
+                        song.setSample (ch, i, 0.5f * hit + 0.2f * (float) std::sin (i * 0.013 + ch) + 0.05f * (rr.nextFloat() - 0.5f));
+                }
+            }
+            const auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("koolaid-test-slip", ".wav");
+            {
+                juce::WavAudioFormat wf;
+                std::unique_ptr<juce::OutputStream> os = f.createOutputStream();
+                auto opts = juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (32);
+                if (auto wr = wf.createWriterFor (os, opts)) wr->writeFromAudioSampleBuffer (song, 0, n);
+            }
+            const int bs = 1024;
+            KoolaidProcessor q;
+            q.setRateAndBufferSizeDetails (sr, bs);
+            q.prepareToPlay (sr, bs);
+            juce::String er;
+            q.loadAudioFile (f, 0, er);
+            auto& m = q.getModel();
+            m.tempoSync = false;   // (the map stays as set here)
+            m.bpm = bA;
+            m.tempoChanges = { { 32.0, bB } };
+            m.zoneStart = 24.0;    // a transition across the tempo change
+            m.zoneEnd = 40.0;
+            q.modelChanged (false);
+            waitForRender (q);
+            q.setSyncPreview (true);
+            FakePlayHead ph;
+            q.setPlayHead (&ph);
+            juce::MidiBuffer mb;
+            // where the DAW says it is at real time t (seconds): as it should, as Cubase does at a
+            // change (runs on at the old tempo, tells the new one a 1/16 late, then puts its
+            // position right), or at one tempo all through (Koolaid Man's map is wrong there)
+            const double tx = sChange / sr, tk = tx + 0.25 * 60.0 / bA;
+            auto truePos = [&] (double t) { return t < tx ? t * bA / 60.0 : 32.0 + (t - tx) * bB / 60.0; };
+            auto run = [&] (int mode, juce::AudioBuffer<float>& out)
+            {
+                out.setSize (2, n);
+                out.clear();
+                juce::AudioBuffer<float> b (2, bs);
+                bool snapped = false;
+                for (int pos = 0; pos + bs <= n; pos += bs)
+                {
+                    const double t = pos / sr;
+                    double ppq = truePos (t), bpm = t < tx ? bA : bB;
+                    if (mode == 1 && t >= tx)
+                    {
+                        if (t < tk) { ppq = 32.0 + (t - tx) * bA / 60.0; bpm = bA; }
+                        else
+                        {
+                            ppq = 32.25 + (t - tk) * bB / 60.0;
+                            if (snapped || ppq >= 32.5) { ppq = truePos (t); snapped = true; }
+                        }
+                    }
+                    if (mode == 2) { ppq = t * bA / 60.0; bpm = bA; }   // the DAW at 148 all through
+                    ph.set (ppq, true, bpm);
+                    for (int ch = 0; ch < 2; ++ch) b.copyFrom (ch, 0, song, ch, pos, bs);
+                    q.processBlock (b, mb);
+                    for (int ch = 0; ch < 2; ++ch) out.copyFrom (ch, pos, b, ch, 0, bs);
+                    if ((pos / bs) % 40 == 0) pump (2);
+                }
+                ph.set (truePos (n / sr), false, bB);
+                juce::AudioBuffer<float> b2 (2, bs);
+                q.processBlock (b2, mb);
+                pump (100);
+            };
+            juce::AudioBuffer<float> ideal, cubase, wrong;
+            const int slips0 = q.getFollowStatus().tempoSlipSerial;
+            run (0, ideal);
+            run (1, cubase);
+            // (the transition is from beat 24 to 40: compare it, and that it differs from the song at all)
+            const int za = (int) std::lround (24.0 * spbA), zb = (int) std::lround (sChange + 8.0 * spbB);
+            double diff = 0.0, sig = 0.0, fromSong = 0.0;
+            for (int i = za; i < zb; ++i)
+            {
+                const double d = ideal.getSample (0, i) - cubase.getSample (0, i);
+                diff = juce::jmax (diff, std::abs (d));
+                sig = juce::jmax (sig, (double) std::abs (ideal.getSample (0, i)));
+                fromSong = juce::jmax (fromSong, (double) std::abs (ideal.getSample (0, i) - song.getSample (0, i)));
+            }
+            check (fromSong > 0.05 && diff < 0.02 * sig && q.getFollowStatus().tempoSlipSerial == slips0,
+                   "PREVIEW: a tempo change Cubase tells late is played through smoothly, no clicks (largest difference "
+                       + juce::String (diff / juce::jmax (1.0e-9, sig) * 100.0, 2) + "% of the signal), nothing said about the tempo");
+            run (2, wrong);
+            // past the change, once it has slipped 50 ms (90 samples a block at 148 vs 136: 0.6 s)
+            // and faded: the DAW's own audio
+            const int wa = (int) std::lround (sChange + 0.7 * sr);
+            double maxOff = 0.0, maxJump = 0.0;
+            for (int i = wa; i < zb; ++i)
+                maxOff = juce::jmax (maxOff, (double) std::abs (wrong.getSample (0, i) - song.getSample (0, i)));
+            for (int i = za + 1; i < zb; ++i)
+                maxJump = juce::jmax (maxJump, (double) std::abs ((wrong.getSample (0, i) - wrong.getSample (0, i - 1))
+                                                                   - (song.getSample (0, i) - song.getSample (0, i - 1))));
+            const auto& fs = q.getFollowStatus();
+            check (maxOff < 1.0e-6 && fs.tempoSlipSerial == slips0 + 1 && std::abs (fs.slipOurBpm - bB) < 1.0e-9 && std::abs (fs.slipDawBpm - bA) < 1.0e-9,
+                   "PREVIEW: where Koolaid Man's tempo (136) isn't the DAW's (148), the transition is left out and the DAW's audio plays ("
+                       + juce::String (maxOff, 6) + " off it), and it says so (at " + fs.slipBar + ": " + juce::String (fs.slipOurBpm) + " vs " + juce::String (fs.slipDawBpm) + ")");
+            check (maxJump < 0.5, "...with no click on the way (largest step " + juce::String (maxJump, 3) + ")");
+            q.setPlayHead (nullptr);
+            q.releaseResources();
+
+            // FOLLOW MIX with Koolaid Man's tempo not the DAW's: nothing taken in, nothing to line up
+            KoolaidProcessor q2;
+            q2.setRateAndBufferSizeDetails (sr, bs);
+            q2.prepareToPlay (sr, bs);
+            q2.loadAudioFile (f, 0, er);
+            auto& m2 = q2.getModel();
+            m2.tempoSync = false;
+            m2.bpm = bA;
+            m2.tempoChanges = { { 32.0, bB } };
+            m2.zoneStart = 24.0;
+            m2.zoneEnd = 40.0;
+            q2.modelChanged (false);
+            waitForRender (q2);
+            q2.setFollowMix (true);
+            q2.setPlayHead (&ph);
+            const auto copy = m2.music;
+            {
+                juce::AudioBuffer<float> b (2, bs);
+                for (int pos = 0; pos + bs <= n; pos += bs)
+                {
+                    ph.set (pos / sr * bA / 60.0, true, bA);   // the DAW at 148 all through
+                    for (int ch = 0; ch < 2; ++ch) b.copyFrom (ch, 0, song, ch, pos, bs);
+                    q2.processBlock (b, mb);
+                    if ((pos / bs) % 20 == 0) pump (5);
+                }
+                ph.set (n / sr * bA / 60.0, false, bA);
+                q2.processBlock (b, mb);
+                pump (300);
+            }
+            const auto& fs2 = q2.getFollowStatus();
+            check (! fs2.isOutOfLine() && fs2.outOfLineSerial == 0 && m2.music == copy && fs2.tempoSlipSerial >= 1,
+                   "FOLLOW MIX: with Koolaid Man's tempo not the DAW's past a change, no LINE IT UP and nothing taken in from the wrong place ("
+                       + juce::String (fs2.isOutOfLine() ? "out of line" : "in line") + ", " + (m2.music == copy ? "copy kept" : "copy changed: " + fs2.lastUpdate) + ")");
+            q2.setPlayHead (nullptr);
+            q2.releaseResources();
             f.deleteFile();
         }
 

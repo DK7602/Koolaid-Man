@@ -215,6 +215,11 @@ public:
         double outOfLineSeconds = 0.0, outOfLineBeats = 0.0;
         int outOfLineSerial = 0;           // counts each time it's found
         bool isOutOfLine() const noexcept { return outOfLineBars != 0 || outOfLineSamples != 0; }
+        /** The DAW's position doesn't move the way Koolaid Man's tempo says it should (its tempo
+            here isn't the DAW's): the transitions there are left out until it is. */
+        int tempoSlipSerial = 0;           // counts each time it's found
+        double slipOurBpm = 0.0, slipDawBpm = 0.0;
+        juce::String slipBar;              // where (e.g. "137.4")
     };
     const FollowStatus& getFollowStatus() const { return followStatus; }
     /** Your ears have the final say: clear PLAY AGAIN everywhere (and "missed some audio"). */
@@ -224,6 +229,8 @@ public:
         of a bar (a song file that doesn't start on the bar line): moves the audio in Koolaid
         Man's copy, so the transitions stay on the same bars. Says what it did. */
     juce::String lineUpWithProject();
+    /** For the log: the tempo was set by hand / SYNC switched / the tempo changes forgotten. */
+    void noteTempoEdit (const juce::String& what);
 
     /** SONG B (beat switch / next song): load it, and the edited transition switches into it.
         Its tempo is detected (you can change it); the key shift and loudness are up to you. */
@@ -345,6 +352,18 @@ private:
     juce::int64 launchPos = 0, launchEnd = 0, launchStartPos = 0;
     bool lastLaunchParam = false;
     float lastBuild = 1.0f, lastGain = 1.0f, lastTension = 1.0f;
+    // in-sync preview (audio thread): the render sample the last block ended on and which render
+    // that was. A DAW whose position moves a little more or less than a block (a tempo change
+    // told late) is played through smoothly; one that keeps slipping further (Koolaid Man's tempo
+    // isn't the DAW's) gets the DAW's own audio, not transitions that would crackle.
+    juce::int64 syncEnd = -1, syncSlip = 0;
+    int syncRequest = -1;
+    bool syncSlipping = false;
+    int syncCalmBlocks = 0;
+    float syncLevel = 1.0f;
+    std::atomic<int> slipCount { 0 };           // (audio thread -> message thread)
+    std::atomic<double> slipDawBpm { 0.0 }, slipAtPpq { 0.0 };
+    int slipCountSeen = 0;
     // LIVE PADS
     void processMain (juce::AudioBuffer<float>&);
     void processLive (juce::AudioBuffer<float>&, juce::MidiBuffer&);
@@ -458,6 +477,11 @@ private:
     juce::int64 lastLineUpFrom = -1, lastLineUpTo = -1;   // the bars it was found from
     bool lineUpThisPlay = false;                 // (once per play)
     bool lineUpHeldBack = false;                 // (said so in the log)
+    // the DAW's position slipped against Koolaid Man's tempo map block after block (its tempo
+    // isn't the DAW's): where the bars sit can't be told, so nothing is lined up this play
+    juce::int64 tapeClock = 0, slipLast = -1, slipSum = 0;   // (in samples heard)
+    bool tempoSlipThisPlay = false, slipPlaying = false;
+    void noteTempoSlip (double dawBpm, double atBeat);
     juce::String tempoMapText() const;           // e.g. "148, 136 from 118.1.1" (for the log)
     int alignOffsetSeen = std::numeric_limits<int>::min();
     juce::uint64 alignLineageSeen = 0;

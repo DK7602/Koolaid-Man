@@ -406,6 +406,7 @@ void KoolaidProcessor::processMain (juce::AudioBuffer<float>& buffer)
     const bool haveAudio = r != nullptr && r->source != nullptr && r->length > 0;
     const bool syncNow = haveAudio && syncParam->get() && hostIsPlaying && hasPpq;
     syncActive.store (syncNow);
+    if (! syncNow) { syncEnd = -1; syncSlipping = false; syncLevel = 1.0f; }
 
     if (! haveAudio)
     {
@@ -489,15 +490,57 @@ void KoolaidProcessor::processMain (juce::AudioBuffer<float>& buffer)
         const double clipStartPpq = (clipStartBar.load() - firstBarNumber.load()) * bpb;   // the host's position 0 is the project's first bar
         const double startPos = r->sampleOf (ppq - clipStartPpq);   // follows the song's tempo changes
         const bool replace = replaceInput.load();
-        auto first = (juce::int64) std::floor (startPos);
+        const auto hostFirst = (juce::int64) std::floor (startPos);
+        auto first = hostFirst;
+        // Played on from where the last block ended, not from where the DAW says it is, as long
+        // as the two stay close: a DAW that tells a tempo change late runs its position on at the
+        // old tempo for a moment and then puts it right, and jumping with it every block would
+        // crackle. Slipping further and further (Koolaid Man's tempo isn't the DAW's there), the
+        // transitions fade out and the DAW's own audio plays until the two agree again.
+        const float level0 = syncLevel;
+        const juce::int64 maxSlip = (juce::int64) (0.05 * sr);
+        if (syncEnd >= 0 && syncRequest == r->requestId)
+        {
+            const juce::int64 slip = hostFirst - syncEnd;
+            // (one block that jumps further than a slip ever adds up to in one go: a loop or a locate)
+            if (std::abs (slip - syncSlip) > maxSlip || std::abs (slip) >= (juce::int64) (0.5 * sr))
+                syncSlipping = false;   // play on from there
+            else if (syncSlipping)
+            {
+                // (left out, the DAW's position is followed as it comes: is it moving the way
+                // the tempo map says again, block after block?)
+                syncCalmBlocks = std::abs (slip) <= 2 ? syncCalmBlocks + 1 : 0;
+                if ((double) syncCalmBlocks * numSamples >= 0.5 * sr) syncSlipping = false;
+            }
+            else if (std::abs (slip) > maxSlip)
+            {
+                // (slipped further, block by block, than any DAW putting its position right does)
+                syncSlipping = true;
+                syncCalmBlocks = 0;
+                first = syncEnd;   // (fading out from where it was)
+                slipDawBpm.store (bpm);
+                slipAtPpq.store (ppq - clipStartPpq);
+                slipCount.fetch_add (1);
+            }
+            else if (std::abs (slip) > 2)
+                first = syncEnd;
+        }
+        else
+            syncSlipping = false;   // (starting, or a new render: from where the DAW is)
+        const float level1 = syncSlipping ? 0.0f : 1.0f;
+        syncLevel = level1;
+        syncSlip = hostFirst - first;   // (how far the DAW is from where this block plays)
+        syncEnd = first + numSamples;
+        syncRequest = r->requestId;
         // Only the transitions (and song B) are played: everywhere else the DAW's own audio goes
         // through untouched, so its mutes, solos and mix changes are heard. 10 ms crossfades
         // just outside each one (where the render is still the untouched song) and where the clip
         // starts and ends, so switching between the track and the drop never clicks.
         const double xfade = juce::jmax (16.0, 0.005 * sr), rfade = juce::jmax (32.0, 0.010 * sr);
         bool any = false;
-        for (const auto& [a, b] : r->changed)
-            if ((double) a - rfade < (double) (first + numSamples) && (double) b + rfade > (double) first) { any = true; break; }
+        if (level0 > 0.0f || level1 > 0.0f)
+            for (const auto& [a, b] : r->changed)
+                if ((double) a - rfade < (double) (first + numSamples) && (double) b + rfade > (double) first) { any = true; break; }
         if (any)
             for (int ch = 0; ch < numOut; ++ch)
             {
@@ -507,7 +550,8 @@ void KoolaidProcessor::processMain (juce::AudioBuffer<float>& buffer)
                     const juce::int64 p = first + i;
                     if (p >= 0 && p < len)
                     {
-                        const float w = juce::jmin (r->renderWeight (p, rfade), (float) juce::jmin (1.0, (double) juce::jmin (p + 1, len - p) / xfade));
+                        const float w = juce::jmin (r->renderWeight (p, rfade), (float) juce::jmin (1.0, (double) juce::jmin (p + 1, len - p) / xfade))
+                                      * (level0 + (level1 - level0) * (float) i / (float) numSamples);
                         if (w > 0.0f)
                             out[i] = out[i] * (replace ? 1.0f - w : 1.0f) + sampleAt (ch, p, i) * gainAt (i) * w;
                     }
@@ -580,6 +624,21 @@ void KoolaidProcessor::timerCallback()
         modelChanged (false);
     }
 
+    // the preview found Koolaid Man's tempo isn't the DAW's (maybe just before it stopped)
+    if (const int sc = slipCount.load(); sc != slipCountSeen)
+    {
+        slipCountSeen = sc;
+        noteTempoSlip (slipDawBpm.load(), slipAtPpq.load());
+    }
+    // (each play starts with Koolaid Man's tempo trusted again)
+    const bool hp = hostPlaying.load();
+    if (hp && ! slipPlaying)
+    {
+        tempoSlipThisPlay = false;
+        slipLast = -1;
+        slipSum = 0;
+    }
+    slipPlaying = hp;
     learnTempo();
     takeInMix();
 
@@ -721,20 +780,32 @@ void KoolaidProcessor::learnTempo()
         model.tsDen = hd;
         changed = true;
     }
-    if (tempoLearner.takeChanged() && tempoLearner.hasPass())
-        changed = applyHeardTempo (tempoLearner.current()) || changed;
+    juce::String how;
+    if (tempoLearner.takeChanged() && tempoLearner.hasPass() && applyHeardTempo (tempoLearner.current()))
+    {
+        changed = true;
+        const double startPpq = (model.clipStartBar - model.firstBar) * model.beatsPerBar();
+        const auto& p = tempoLearner.current();
+        how = "heard playing from " + km::formatBarPosition (juce::jmax (0.0, p.from - startPpq), model, false)
+            + " to " + km::formatBarPosition (juce::jmax (0.0, p.to - startPpq), model, false);
+    }
     if (stoppedAt.has_value() && ! hostPlaying.load())
     {
         const double startPpq = (model.clipStartBar - model.firstBar) * model.beatsPerBar();
         const double at = stoppedAt->first - startPpq;
-        if (! nearTempoFix (at, 0.1))   // (between where the DAW says a change is and where it is)
-            changed = km::mergeTempoPoint (model.bpm, model.tempoChanges, at, stoppedAt->second) || changed;
+        if (! nearTempoFix (at, 0.1)   // (between where the DAW says a change is and where it is)
+            && km::mergeTempoPoint (model.bpm, model.tempoChanges, at, stoppedAt->second))
+        {
+            changed = true;
+            how = "the DAW stopped at " + km::formatBarPosition (juce::jmax (0.0, at), model, false) + " says "
+                + juce::String (stoppedAt->second, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " BPM";
+        }
     }
     if (changed)
     {
-        if (model.hasTempoChanges())
-            km::diag::write ("#" + juce::String (instanceId) + " tempo map from the DAW: " + tempoMapText()
-                             + " (" + juce::String ((int) model.tempoChanges.size()) + " change(s))");
+        km::diag::write ("#" + juce::String (instanceId) + " tempo map from the DAW: " + tempoMapText()
+                         + " (" + juce::String ((int) model.tempoChanges.size()) + " change(s)"
+                         + (how.isNotEmpty() ? "; " + how : juce::String()) + ")");
         modelChanged (false);
     }
 }
@@ -880,13 +951,26 @@ void KoolaidProcessor::takeInMix()
         }
         if (takesStale) { takes.clear(); takesStale = false; }
         if (! use) continue;
+        if (tempoSlipThisPlay) { tapeNext = head.pos + head.len; continue; }   // (placed by a tempo that isn't the DAW's)
         if (head.requestId < tapeMinRequest) { tapeNext = -1; continue; }   // (placed by a tempo map that was put right since)
         if (tapeNext >= 0 && std::abs (head.pos - tapeNext) <= 2)
             head.pos = tapeNext;   // (a sample of rounding in the host's position: it's still one stretch)
         const bool fresh = tapeNext < 0 || head.pos != tapeNext;
+        tapeClock += head.len;
         if (tapeNext >= 0 && head.pos != tapeNext)
         {
-            // (a jump a few samples long, block after block, means Koolaid Man's tempo isn't the DAW's)
+            // (a jump a few samples long, block after block, means Koolaid Man's tempo isn't the DAW's.
+            // A DAW that tells a tempo change late jumps a few times and then back: that adds up to
+            // nothing. Jumps that keep adding up to more than 50 ms do say so)
+            const juce::int64 d = head.pos - tapeNext;
+            if (hostPlaying.load() && std::abs (d) <= (juce::int64) (0.05 * sr))   // (further in one go: a locate)
+            {
+                if (slipLast < 0 || tapeClock - slipLast > (juce::int64) (0.3 * sr)) slipSum = 0;
+                slipLast = tapeClock;
+                slipSum += d;
+                if (std::abs (slipSum) > (juce::int64) (0.05 * sr) && ! tempoSlipThisPlay)
+                    noteTempoSlip (hostBpm.load(), model.sampleToBeat ((double) tapeNext, sr));
+            }
             if (hostPlaying.load() && ++pass.jumps <= 6)
                 pass.jumpNotes.add ("at " + km::formatBarPosition (model.sampleToBeat ((double) tapeNext, sr), model)
                                     + " by " + juce::String (head.pos - tapeNext) + " samples");
@@ -1333,6 +1417,14 @@ void KoolaidProcessor::decideRun (bool passEnded)
         // (each bar where this place puts it: the same lag in samples, apart from whole bars at another tempo)
         all = clearlyBetter (matchNear (t, place.first, 3).second, matchHere (t));
     }
+    if (all && tempoSlipThisPlay)
+    {
+        // (with Koolaid Man's tempo not the DAW's, where the bars were heard says nothing about
+        // where the song sits)
+        pass.unsure += count;
+        forget();
+        return;
+    }
     if (all)
     {
         if (! healTempoChange (heldTakes.front(), lastTake, place.first))
@@ -1463,6 +1555,35 @@ juce::String KoolaidProcessor::tempoMapText() const
         s << ", " << txt (c.bpm) << " from " << km::formatBarPosition (c.beat, model, true)
           << " (beat " << juce::String (c.beat, 4).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") << ")";
     return s;
+}
+
+void KoolaidProcessor::noteTempoSlip (double dawBpm, double atBeat)
+{
+    if (tempoSlipThisPlay) return;   // (once a play)
+    tempoSlipThisPlay = true;
+    auto& fs = followStatus;
+    fs.slipOurBpm = model.bpmAt (juce::jmax (0.0, atBeat));
+    fs.slipDawBpm = dawBpm;
+    fs.slipBar = km::formatBarPosition (juce::jmax (0.0, atBeat), model, false);
+    ++fs.tempoSlipSerial;
+    // what was being taken in was placed by that tempo: none of it
+    pass.tooShort += (int) takes.size();
+    takes.clear();
+    heldTakes.clear();
+    runCurve.clear();
+    runHere = 0.0;
+    auto txt = [] (double v) { return juce::String (v, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd ("."); };
+    km::diag::write ("#" + juce::String (instanceId) + " TEMPO: the DAW's position doesn't move the way Koolaid Man's tempo map says at "
+                     + fs.slipBar + ": Koolaid Man has " + txt (fs.slipOurBpm) + " BPM there, the DAW " + txt (dawBpm) + " BPM"
+                     + (model.tempoSync ? " (SYNC is on: what's heard now is learned)" : " (SYNC is off: the tempo was set by hand)")
+                     + ". Transitions there are left out (the DAW's own audio plays), and nothing is taken in or lined up this play. Tempo map "
+                     + tempoMapText());
+}
+
+void KoolaidProcessor::noteTempoEdit (const juce::String& what)
+{
+    km::diag::write ("#" + juce::String (instanceId) + " TEMPO: " + what + " (SYNC " + (model.tempoSync ? "on" : "off")
+                     + "; tempo map " + tempoMapText() + ")");
 }
 
 bool KoolaidProcessor::healTempoChange (const BarTake& first, const BarTake& last, int lag)
@@ -1609,19 +1730,27 @@ void KoolaidProcessor::shiftSong (juce::int64 r)
 juce::String KoolaidProcessor::lineUpWithProject()
 {
     if (! followStatus.isOutOfLine()) return {};
-    const int k = followStatus.outOfLineBars;
-    const juce::int64 r = followStatus.outOfLineSamples;
-    const double rBeats = followStatus.outOfLineBeats, rSeconds = followStatus.outOfLineSeconds;
+    int k = followStatus.outOfLineBars;
+    juce::int64 r = followStatus.outOfLineSamples;
+    double rBeats = followStatus.outOfLineBeats, rSeconds = followStatus.outOfLineSeconds;
     if (k != 0)
     {
         // the same place either way. If counting bars from 1 (Cubase's usual) makes the start bar
         // you gave right, the numbering was what was off; otherwise the start bar was
         if (model.firstBar + k == 1 && model.clipStartBar >= 1)
             model.firstBar = 1;
+        else if (model.clipStartBar - k >= model.firstBar)
+            model.clipStartBar -= k;
         else
         {
-            model.clipStartBar -= k;
-            model.firstBar = juce::jmin (model.firstBar, model.clipStartBar);
+            // (the song can't start before the project's first bar: its audio moves those bars
+            // earlier instead, with the bar numbers as they are)
+            const double sr = model.music != nullptr ? model.music->sampleRate : engineRate;
+            const double bars = k * model.beatsPerBar();
+            r += (juce::int64) std::llround (model.beatToSample (bars, sr));
+            rBeats += bars;
+            rSeconds += model.secondsAt (bars);
+            k = 0;
         }
     }
     if (r != 0)
