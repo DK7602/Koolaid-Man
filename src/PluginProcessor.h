@@ -223,9 +223,10 @@ public:
         juce::String slipBar;              // where (e.g. "137.4")
     };
     const FollowStatus& getFollowStatus() const { return followStatus; }
-    /** Where the song starts in the project, in the DAW's samples, once FOLLOW MIX has found it. */
-    bool hasSongAnchor() const { return anchor.valid; }
-    juce::int64 getSongAnchor() const { return anchor.at; }
+    /** Where the song starts in the project, in the DAW's samples, once it's known from the DAW
+        (at once at the project's start: sample 0). */
+    bool hasSongAnchor() const { return model.clipStartBar == model.firstBar || anchor.valid; }
+    juce::int64 getSongAnchor() const { return model.clipStartBar == model.firstBar ? 0 : anchor.at; }
     /** Your ears have the final say: clear PLAY AGAIN everywhere (and "missed some audio"). */
     void markFollowUpToDate();
     /** Puts the song where the DAW plays it (after FOLLOW MIX found it out of line). Whole bars:
@@ -371,27 +372,31 @@ private:
     // Locked to the DAW's position in samples (audio thread). Where the song is never comes from a
     // tempo map while it plays: the DAW plays its audio sample after sample whatever its tempo
     // track says, so 'the DAW's sample position minus where the song starts' is exact everywhere.
-    // Where it starts ('anchor', in the DAW's samples) is known once FOLLOW MIX has heard the song
-    // in line (saved with the project); until then it's worked out once per play from the bar the
-    // song starts on and the tempo map.
+    // Where it starts ('anchor', in the DAW's samples) comes from the DAW, never from the audio
+    // (a copy that was put in the wrong place once agrees with itself): at the project's start it's
+    // sample 0; elsewhere it's where the DAW's position passes the song's start bar, or where the
+    // DAW's samples say its tempo has been one all the way from its start (saved with the project).
+    // Until it's known it's worked out once per play from the tempo map, and nothing is taken in.
     juce::int64 lockAnchor = 0, lockNextHost = -1;
-    bool lockOn = false, lockFromStored = false, lockJumped = false;
-    int lockSerialSeen = -1;
-    std::atomic<juce::int64> anchorStored { 0 };   // (message thread -> audio thread)
+    bool lockOn = false, lockExact = false, lockJumped = false;
+    juce::int64 dawAnchor = 0; double dawAnchorFor = -1.0, dawAnchorRate = 0.0; bool dawAnchorOn = false;   // (heard this session)
+    std::atomic<juce::int64> dawAnchorHeard { 0 };   // (audio thread -> message thread, to be saved)
+    std::atomic<double> dawAnchorHeardFor { -1.0 };
+    std::atomic<int> dawAnchorHeardSerial { 0 };
+    int dawAnchorHeardSeen = 0;
+    std::atomic<bool> followWaiting { false };      // (FOLLOW MIX can't take in yet: where the song starts isn't known)
+    bool followWaitLogged = false;
+    std::atomic<juce::int64> anchorStored { 0 };   // (message thread -> audio thread: the saved one)
+    std::atomic<double> anchorStoredFor { -1.0 };  // (the start bar's position it's for, in the DAW's beats)
     std::atomic<bool> anchorStoredValid { false }, playWhileRecording { false }, hostRecording { false };
-    std::atomic<int> anchorSerial { 0 };            // (bumped on every change: the audio thread takes it at once)
-    // the stored anchor (message thread): what it was found against, so it's forgotten when the song
-    // is moved in Koolaid Man (start bar, a new copy) or the sample rate changes
-    struct SongAnchor { bool valid = false; juce::int64 at = 0; double rate = 0.0; int offset = 0, epoch = 0; } anchor;
-    int songEpoch = 0;                              // (a new copy of the song: loaded, captured, moved)
-    int anchorVotes = 0;                            // bars heard in line this play with the anchor worked out
-    juce::int64 anchorVotesFor = 0;
+    // the saved anchor (message thread): what it was heard for, so it's forgotten when the song is
+    // moved in Koolaid Man (start bar) or the sample rate changes
+    struct SongAnchor { bool valid = false; juce::int64 at = 0; double rate = 0.0; int offset = 0; } anchor;
     void storeAnchor (juce::int64 at, const juce::String& why);
     void forgetAnchor (const juce::String& why);
     void keepAnchorCurrent();
     void publishAnchor();
-    bool anchorPublished = false;
-    juce::int64 anchorPublishedAt = 0;
+    void hearDawAnchor();                           // timer: what the audio thread heard of where the song starts
 
     // LIVE PADS
     void processMain (juce::AudioBuffer<float>&);
@@ -405,13 +410,21 @@ private:
 
     // ---- the DAW's tempo track, learned as it plays: the audio thread reports what it hears
     // (where playing starts and stops, where the tempo changes), the timer builds the map
-    struct TempoEvent { int type = 0; double ppq = 0.0, bpm = 0.0; bool sameFromStart = false; };   // type: TempoEventType
+    // (clock*: the block it was heard in, where the DAW was in beats and in samples, and its tempo)
+    struct TempoEvent { int type = 0; double ppq = 0.0, bpm = 0.0; bool sameFromStart = false;
+                        double clockPpq = 0.0, clockBpm = 0.0; juce::int64 clockSample = -1; };   // type: TempoEventType
     enum TempoEventType { tempoStart, tempoProgress, tempoChange, tempoEnd, tempoStopped };
     static constexpr int tempoFifoSize = 4096;
     std::array<TempoEvent, tempoFifoSize> tempoEvents;
     juce::AbstractFifo tempoFifo { tempoFifoSize };
     std::atomic<bool> tempoLost { false };
     void pushTempo (int type, double ppq, double bpm, bool sameFromStart = false) noexcept;
+    double tlClockPpq = 0.0, tlClockBpm = 0.0; juce::int64 tlClockSample = -1;   // (the block being heard: see TempoEvent)
+    // The DAW's position in samples is its tempo track added up: where Koolaid Man's map puts the
+    // DAW's beat must be where the DAW is in samples. Where it isn't, the last change before there
+    // is somewhere else, and the samples say exactly where (message thread).
+    bool checkTempoBySamples (double ppq, double bpm, juce::int64 hostSample, juce::String& how);
+    double sampleFixBeat = -1.0, sampleFixOld = 0.0;   // (where the samples last put a change: once more to be sure)
     // (hostSample < 0: the DAW doesn't say where it is in samples)
     void hearTempo (bool playing, double ppq, double bpm, int numSamples, double sr, juce::int64 hostSample = -1) noexcept;   // audio thread
     bool tlPlaying = false;                      // audio thread
@@ -426,7 +439,8 @@ private:
     struct TapeHead
     {
         juce::int64 pos = 0; int len = 0; int requestId = 0;   // (the render whose tempo map placed it)
-        juce::int64 anchor = 0; bool locked = false, stored = false;   // placed by the DAW's samples: from which anchor
+        // placed by the DAW's samples: from which anchor; 'stored': an anchor from the DAW (exact)
+        juce::int64 anchor = 0; bool locked = false, stored = false;
     };
     static constexpr int tapeHeadCount = 2048;
     static constexpr int tapeFrames = 1 << 21;   // ~43 s at 48 kHz
@@ -504,7 +518,8 @@ private:
     bool healTempoChange (const BarTake& first, const BarTake& last, int lag);
     // Tempo changes put right from the audio: the DAW reports this one at 'reported' (clip beats,
     // with the new tempo 'bpm'), the song's audio says it's at 'fixed'. Saved with the project.
-    struct TempoFix { double reported = 0.0, fixed = 0.0, bpm = 0.0; };
+    // ('exact': put right by the DAW's samples, so a report anywhere near it is that change)
+    struct TempoFix { double reported = 0.0, fixed = 0.0, bpm = 0.0; bool exact = false; };
     std::vector<TempoFix> tempoFixes;
     bool nearTempoFix (double beat, double margin) const;
     int tapeMinRequest = 0;                      // tape placed by older renders' tempo maps is ignored
@@ -530,13 +545,13 @@ private:
     {
         int same = 0, wobble = 0, changed = 0, shifted = 0, silent = 0, tooShort = 0, jumps = 0, unsure = 0;
         juce::StringArray changedBars, jumpNotes, lagNotes;
+        juce::int64 anchor = 0; bool locked = false, exact = false;   // (where the song started in the DAW's samples, for the last take)
         bool any() const { return same + wobble + changed + shifted + silent + tooShort + jumps + unsure > 0; }
     } pass;
     bool passPlaying = false;
     void logPassReport();
     void evaluateTake (BarTake&);
     void judgeTake (const BarTake&, bool waveChanged, bool displaced = false);
-    void voteForAnchor (const BarTake&, bool exact);   // heard in line: the anchor it was placed by is right
     void applyMixPatches();
 
     std::vector<EditState> undoStack, redoStack;

@@ -1087,12 +1087,19 @@ void KoolaidEditor::askClipBar()
         const int bar = v.getIntValue();
         if (bar < -999 || bar > 9999) return;
         auto& m = proc.getModel();
-        // a bar before the first one can only mean the project counts from there (bar 0):
-        // the audio starts at the very beginning
-        if (bar < m.firstBar)
+        // bar 0 before bar 1 can only mean the project counts from 0 (some DAWs do). Further back
+        // than its first bar there's nothing: the song starts at the very start of the project
+        if (bar == 0 && m.firstBar == 1)
         {
-            m.firstBar = bar;
-            waveform.showMessage ("Bar numbers now count from " + juce::String (bar) + ", like your project");
+            m.firstBar = 0;
+            waveform.showMessage ("Bar numbers now count from 0, like your project");
+        }
+        else if (bar < m.firstBar)
+        {
+            m.clipStartBar = m.firstBar;
+            zoneEdited();
+            waveform.showMessage ("Your project starts at bar " + juce::String (m.firstBar) + ": the song starts there");
+            return;
         }
         m.clipStartBar = bar;
         zoneEdited();

@@ -399,26 +399,65 @@ void KoolaidProcessor::processMain (juce::AudioBuffer<float>& buffer)
     }
 
     // ---- where the song is: locked to the DAW's position in samples (see lockAnchor)
+    const double lockStartPpq = (clipStartBar.load() - firstBarNumber.load()) * beatsPerBarAtomic.load();
+    if (hasSamples && hasPpq && hasBpm && bpm > 0.0 && sr > 0.0)
+    {
+        // where the song starts, in the DAW's samples, from the DAW itself: the project's start is
+        // its sample 0; a tempo that's been the same from there on is that many beats at it; and
+        // where its position passes the start bar, that's where it is
+        juce::int64 m = 0;
+        bool heard = false;
+        if (lockStartPpq <= 1.0e-9)
+            heard = true;
+        else if (ppq >= lockStartPpq - 1.0e-9 && ppq > 0.25 && std::abs ((double) hostSample - ppq * 60.0 / bpm * sr) <= 0.0005 * sr)
+        {
+            m = (juce::int64) std::llround (lockStartPpq * 60.0 / bpm * sr);
+            heard = true;
+        }
+        else if (hostIsPlaying && ppq <= lockStartPpq && lockStartPpq < ppq + numSamples * bpm / (60.0 * sr))
+        {
+            m = hostSample + (juce::int64) std::llround ((lockStartPpq - ppq) * 60.0 / bpm * sr);
+            heard = true;
+        }
+        if (heard && (! dawAnchorOn || dawAnchorFor != lockStartPpq || std::abs (dawAnchorRate - sr) > 0.5 || std::abs (m - dawAnchor) > 2))
+        {
+            dawAnchor = m;
+            dawAnchorFor = lockStartPpq;
+            dawAnchorRate = sr;
+            dawAnchorOn = true;
+            if (lockStartPpq > 1.0e-9)
+            {
+                dawAnchorHeard.store (m);
+                dawAnchorHeardFor.store (lockStartPpq);
+                dawAnchorHeardSerial.fetch_add (1);   // (to be saved with the project)
+            }
+        }
+    }
+    bool exactKnown = false;
+    juce::int64 exactAt = 0;
+    if (dawAnchorOn && dawAnchorFor == lockStartPpq && std::abs (dawAnchorRate - sr) <= 0.5)
+    {
+        exactKnown = true;
+        exactAt = dawAnchor;
+    }
+    else if (anchorStoredValid.load() && anchorStoredFor.load() == lockStartPpq)
+    {
+        exactKnown = true;   // (heard in an earlier session, saved with the project)
+        exactAt = anchorStored.load();
+    }
     bool locked = false;
     juce::int64 lockedFirst = 0, lockedFrom = -1;   // (lockedFrom: where the last block would have gone on, after a move)
     lockJumped = false;
     if (hostIsPlaying && hasSamples && hasPpq && r != nullptr && r->source != nullptr && r->length > 0 && std::abs (r->sampleRate - sr) < 0.5)
     {
-        const int serial = anchorSerial.load();
         // (a sample or two either way is rounding in the host, not a jump)
         const bool continuous = lockOn && std::abs (hostSample - lockNextHost) <= 2;
-        if (! continuous || serial != lockSerialSeen)
+        if (! continuous || (exactKnown && (! lockExact || exactAt != lockAnchor)))
         {
             const juce::int64 before = lockAnchor;
-            if (anchorStoredValid.load())
-                lockAnchor = anchorStored.load();
-            else
-            {
-                const double startPpq = (clipStartBar.load() - firstBarNumber.load()) * beatsPerBarAtomic.load();
-                lockAnchor = hostSample - (juce::int64) std::llround (r->sampleOf (ppq - startPpq));
-            }
-            lockFromStored = anchorStoredValid.load();
-            lockSerialSeen = serial;
+            lockAnchor = exactKnown ? exactAt
+                                    : hostSample - (juce::int64) std::llround (r->sampleOf (ppq - lockStartPpq));
+            lockExact = exactKnown;
             if (continuous && lockAnchor != before)
             {
                 lockJumped = true;   // (put right while playing: crossfaded from where it was going)
@@ -437,8 +476,12 @@ void KoolaidProcessor::processMain (juce::AudioBuffer<float>& buffer)
     const bool stepAside = hostIsPlaying && recordingNow && ! playWhileRecording.load();
 
     // FOLLOW MIX: note what's coming in (before anything below changes the buffer)
-    if (followMixOn.load (std::memory_order_acquire) && hostIsPlaying && hasPpq && r != nullptr && r->source != nullptr && numIn > 0
-        && ! (hostIsPlaying && recordingNow))
+    // (with the DAW's samples but not yet where the song starts in them, nothing: a bar put in the
+    // wrong place would be taken for a change and copied in there)
+    const bool followNow = followMixOn.load (std::memory_order_acquire) && hostIsPlaying && hasPpq && r != nullptr
+                           && r->source != nullptr && numIn > 0 && ! (hostIsPlaying && recordingNow);
+    followWaiting.store (followNow && locked && ! lockExact);
+    if (followNow && (! locked || lockExact))
         recordTape (buffer, *r, ppq, locked, lockedFirst);
 
     // Preview Level: ramped across the block so automation doesn't zipper
@@ -707,6 +750,7 @@ void KoolaidProcessor::timerCallback()
     }
     slipPlaying = hp;
     learnTempo();
+    hearDawAnchor();
     takeInMix();
 
     if (captureDone.load())
@@ -721,7 +765,8 @@ void KoolaidProcessor::pushTempo (int type, double ppq, double bpm, bool sameFro
 {
     const auto scope = tempoFifo.write (1);
     if (scope.blockSize1 + scope.blockSize2 < 1) { tempoLost.store (true); return; }
-    tempoEvents[(size_t) (scope.blockSize1 > 0 ? scope.startIndex1 : scope.startIndex2)] = { type, ppq, bpm, sameFromStart };
+    tempoEvents[(size_t) (scope.blockSize1 > 0 ? scope.startIndex1 : scope.startIndex2)]
+        = { type, ppq, bpm, sameFromStart, tlClockPpq, tlClockBpm, tlClockSample };
 }
 
 void KoolaidProcessor::hearTempo (bool isPlaying, double ppq, double bpm, int numSamples, double sr, juce::int64 hostSample) noexcept
@@ -730,6 +775,9 @@ void KoolaidProcessor::hearTempo (bool isPlaying, double ppq, double bpm, int nu
     // has been this one all the way (no change before here). Half a millisecond either way is rounding.
     const bool sameFromStart = hostSample >= 0 && sr > 0.0 && bpm > 0.0 && ppq > 0.25
                                && std::abs ((double) hostSample - ppq * 60.0 / bpm * sr) <= 0.0005 * sr;
+    tlClockPpq = ppq;
+    tlClockBpm = bpm;
+    tlClockSample = hostSample;
     if (isPlaying)
     {
         if (! tlPlaying)
@@ -802,7 +850,7 @@ bool KoolaidProcessor::applyHeardTempo (const km::TempoPass& hostPass)
     // healTempoChange). Heard from before where it really is, the stretch is the old tempo up to it.
     for (auto& c : p.changes)
         for (const auto& f : tempoFixes)
-            if (std::abs (c.beat - f.reported) <= 0.05 && std::abs (c.bpm - f.bpm) < 1.0e-6)   // (moved in the DAW: that's new)
+            if (std::abs (c.beat - f.reported) <= (f.exact ? 1.0 : 0.05) && std::abs (c.bpm - f.bpm) < 1.0e-6)   // (moved in the DAW: that's new)
             {
                 c.beat = f.fixed;
                 if (p.from > f.fixed - 1.0e-3) p.from = f.fixed - 1.0e-3;
@@ -818,6 +866,8 @@ void KoolaidProcessor::learnTempo()
     bool changed = false;
     std::optional<std::pair<double, double>> stoppedAt;
     bool stoppedSameFromStart = false;
+    struct Clock { double ppq, bpm; juce::int64 sample; };
+    std::vector<Clock> clocks;   // (where the DAW was, in beats and in samples, block by block)
     if (tempoLost.exchange (false))
         tempoLearner.reset();
     const auto scope = tempoFifo.read (tempoFifo.getNumReady());
@@ -826,6 +876,8 @@ void KoolaidProcessor::learnTempo()
         for (int i = start; i < start + size; ++i)
         {
             const auto& e = tempoEvents[(size_t) i];
+            if (e.clockSample >= 0 && (e.type == tempoStart || e.type == tempoProgress || e.type == tempoChange) && clocks.size() < 64)
+                clocks.push_back ({ e.clockPpq, e.clockBpm, e.clockSample });
             switch (e.type)
             {
                 case tempoStart:    tempoLearner.start (e.ppq, e.bpm, e.sameFromStart); stoppedAt.reset(); break;
@@ -845,12 +897,15 @@ void KoolaidProcessor::learnTempo()
         tempoLearner.takeChanged();
         return;
     }
+    const double bpmBefore = model.bpm;
+    const auto mapBefore = model.tempoChanges;
+    bool tsChanged = false;
     const int hn = hostNum.load(), hd = hostDen.load();
     if (hn > 0 && hd > 0 && (hn != model.tsNum || hd != model.tsDen))
     {
         model.tsNum = hn;
         model.tsDen = hd;
-        changed = true;
+        changed = tsChanged = true;
     }
     juce::String how;
     if (tempoLearner.takeChanged() && tempoLearner.hasPass() && applyHeardTempo (tempoLearner.current()))
@@ -873,6 +928,18 @@ void KoolaidProcessor::learnTempo()
                 + juce::String (stoppedAt->second, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " BPM";
         }
     }
+    for (const auto& c : clocks)
+    {
+        juce::String why;
+        if (checkTempoBySamples (c.ppq, c.bpm, c.sample, why))
+        {
+            changed = true;
+            how = why;
+        }
+    }
+    // (a change heard where the DAW reports it and put right by its samples at once: as it was)
+    if (changed && ! tsChanged && model.bpm == bpmBefore && model.tempoChanges == mapBefore)
+        changed = false;
     if (changed)
     {
         km::diag::write ("#" + juce::String (instanceId) + " tempo map from the DAW: " + tempoMapText()
@@ -945,7 +1012,7 @@ void KoolaidProcessor::recordTape (const juce::AudioBuffer<float>& buffer, const
         }
     }
     const auto h = tapeHeadFifo.write (1);
-    tapeHeads[(size_t) (h.blockSize1 > 0 ? h.startIndex1 : h.startIndex2)] = { first, n, r.requestId, lockAnchor, locked, locked && lockFromStored };
+    tapeHeads[(size_t) (h.blockSize1 > 0 ? h.startIndex1 : h.startIndex2)] = { first, n, r.requestId, lockAnchor, locked, locked && lockExact };
 }
 
 void KoolaidProcessor::takeInMix()
@@ -996,7 +1063,6 @@ void KoolaidProcessor::takeInMix()
         followStatus.outOfLineSamples = 0;
         followStatus.outOfLineSeconds = followStatus.outOfLineBeats = 0.0;
     }
-    keepAnchorCurrent();
     const bool use = settings.followMix && music != nullptr && music->audio.getNumSamples() > 0;
     if (tapeLost.exchange (false))
     {
@@ -1086,6 +1152,9 @@ void KoolaidProcessor::takeInMix()
             t.anchor = head.anchor;
             t.locked = head.locked;
             t.stored = head.stored;
+            pass.anchor = head.anchor;
+            pass.locked = head.locked;
+            pass.exact = head.stored;
             if (t.to >= 0 && pos != t.to)
             {
                 evaluateTake (t);   // a gap in the middle of the bar: start over from here
@@ -1142,7 +1211,7 @@ void KoolaidProcessor::takeInMix()
         applyMixPatches();
     if (hostPlaying.load())
     {
-        if (! passPlaying) { lineUpThisPlay = lineUpHeldBack = false; anchorVotes = 0; }
+        if (! passPlaying) lineUpThisPlay = lineUpHeldBack = false;
         passPlaying = true;
     }
     else if (passPlaying)
@@ -1187,15 +1256,14 @@ void KoolaidProcessor::evaluateTake (BarTake& t)
             clearOutOfLine();
             releaseHeld();
             noteInLine (t.from, t.to);
-            voteForAnchor (t, true);
         }
         judgeTake (t, false);
         return;
     }
     if (n < (juce::int64) (0.5 * sr)) { ++pass.tooShort; return; }   // too little to tell where it belongs
-    if (t.locked && t.stored)
+    if (t.locked)
     {
-        // Where the song is in the project is known to the sample: what comes in is what plays
+        // Where the song is in the project is known to the sample (taken in only then): what comes in is what plays
         // there now, whatever it sounds like elsewhere in the song (a chorus copied from another
         // one, a loop). It's never out of line and nothing waits. Where Koolaid Man's copy here
         // is clearly the song from somewhere else (moved there by LINE IT UP, or taken in by an
@@ -1247,10 +1315,7 @@ void KoolaidProcessor::evaluateTake (BarTake& t)
             return;
         }
         if (look.here >= 0.5)
-        {
             noteInLine (t.from, t.to);   // (the song's audio, right here and not clearly anywhere else)
-            voteForAnchor (t, false);
-        }
     }
     releaseHeld();
     judgeTake (t, true);
@@ -1276,6 +1341,16 @@ void KoolaidProcessor::judgeTake (const BarTake& t, bool waveChanged, bool displ
         const bool fromAPlay = km::spanOverlap (music->fromPlays, t.from, t.to) > n / 2;
         const bool warming = t.from < warmUntil;
         // how much this mix moves between plays on its own, learned from bars against a play
+        if (t.locked && t.stored && ! wobbleLocked)
+        {
+            // what it learned of how much this mix moves between plays was learned from bars placed
+            // by a tempo map (in an older version): start again, from bars placed by the DAW's samples
+            if (wobble.count() > 0)
+                km::diag::write ("#" + juce::String (instanceId) + " FOLLOW MIX: how much the mix varies between plays is learned again ("
+                                 + juce::String (wobble.count()) + " comparisons made before it was placed by the DAW's samples dropped)");
+            wobble.clear();
+            wobbleLocked = true;
+        }
         const auto lim = wobble.limits (fromAPlay, warming);
         changed = displaced || wobble.changed (bc, fromAPlay, warming);
         // (learned only from bars that are surely where they should be: a bar placed by a wrong
@@ -1364,6 +1439,8 @@ void KoolaidProcessor::logPassReport()
                    + (pass.jumpNotes.isEmpty() ? juce::String() : " (" + pass.jumpNotes.joinIntoString ("; ") + ")")
                    + (pass.lagNotes.isEmpty() ? juce::String() : "; where they match (bar: here, best elsewhere at samples later): " + pass.lagNotes.joinIntoString ("; "))
                    + "; start bar " + juce::String (model.clipStartBar) + ", bars from " + juce::String (model.firstBar)
+                   + (pass.locked ? ", song from the DAW's sample " + juce::String (pass.anchor) + (pass.exact ? " (from the DAW)" : " (from the tempo map)")
+                                  : juce::String (", placed by the tempo map"))
                    + ", tempo " + model.tempoText() + (hostHasTempo.load() ? "" : " (the DAW sent no tempo)");
     km::diag::write (s);
     // every transition still waiting, and why
@@ -1523,28 +1600,6 @@ void KoolaidProcessor::decideRun (bool passEnded)
         // (each bar where this place puts it: the same lag in samples, apart from whole bars at another tempo)
         all = clearlyBetter (matchNear (t, place.first, 3).second, matchHere (t));
     }
-    if (all && lastTake.locked)
-    {
-        // Placed by the DAW's samples from an anchor worked out with the tempo map, and the song
-        // is clearly somewhere else: the anchor is what's off (nothing in Koolaid Man's copy moves).
-        // With bars already heard in line from this anchor this play it was right, and these bars
-        // just changed into something like another part of the song.
-        if (anchorVotes > 0 && anchorVotesFor == lastTake.anchor) { releaseHeld(); return; }
-        const double srL = model.music->sampleRate;
-        const bool far = std::abs ((double) place.first) > 0.5 * model.beatsPerBar() * model.samplesPerBeatAt (model.sampleToBeat ((double) lastTake.from, srL), srL);
-        if (far && count < 4)
-        {
-            if (passEnded) { pass.unsure += count; forget(); }   // (more than half a bar: a few more bars first)
-            return;
-        }
-        storeAnchor (lastTake.anchor - place.first,
-                     "what came in at " + km::formatBarPosition (model.sampleToBeat ((double) heldTakes.front().from, srL), model, false)
-                         + " is " + juce::String (place.first) + " samples (" + juce::String (1000.0 * place.first / srL, 1)
-                         + " ms) later in Koolaid Man's copy than the start bar and tempo map " + tempoMapText() + " put it");
-        pass.shifted += count;
-        forget();
-        return;
-    }
     if (all && tempoSlipThisPlay)
     {
         // (with Koolaid Man's tempo not the DAW's, where the bars were heard says nothing about
@@ -1670,46 +1725,29 @@ void KoolaidProcessor::setInLine (km::Spans spans)
 //------------------------------------------------------------------------------ where the song starts, in the DAW's samples
 void KoolaidProcessor::publishAnchor()
 {
-    // (used while FOLLOW MIX is on, which is what found it and keeps an ear on it)
-    const bool valid = anchor.valid && settings.followMix;
-    if (valid == anchorPublished && (! valid || anchor.at == anchorPublishedAt)) return;
-    anchorPublished = valid;
-    anchorPublishedAt = anchor.at;
+    const double forPpq = anchor.offset * model.beatsPerBar();
     anchorStored.store (anchor.at);
-    anchorStoredValid.store (valid);
-    anchorSerial.fetch_add (1);
+    anchorStoredFor.store (anchor.valid ? forPpq : -1.0);
+    anchorStoredValid.store (anchor.valid);
 }
 
 void KoolaidProcessor::storeAnchor (juce::int64 at, const juce::String& why)
 {
     const double rate = getSampleRate() > 0 ? getSampleRate() : engineRate;
-    const bool same = anchor.valid && anchor.at == at;
-    anchor = { true, at, rate, model.clipStartBar - model.firstBar, songEpoch };
-    anchorVotes = 0;
+    const bool same = anchor.valid && anchor.at == at && anchor.offset == model.clipStartBar - model.firstBar;
+    anchor = { true, at, rate, model.clipStartBar - model.firstBar };
     publishAnchor();
-    if (! wobbleLocked)
-    {
-        // what it learned of how much this mix moves between plays was learned from bars placed by
-        // the tempo map (in an older version, or before this): start again, from bars placed right
-        if (wobble.count() > 0)
-            km::diag::write ("#" + juce::String (instanceId) + " FOLLOW MIX: how much the mix varies between plays is learned again ("
-                             + juce::String (wobble.count()) + " comparisons made before it was locked to the DAW's position dropped)");
-        wobble.clear();
-        wobbleLocked = true;
-    }
     if (! same)
-        km::diag::write ("#" + juce::String (instanceId) + " FOLLOW MIX: locked to the DAW's position: the song starts at sample "
-                         + juce::String (at) + " of the project (" + juce::String ((double) at / rate, 4) + " s); " + why
-                         + ". Where it plays doesn't depend on the tempo map from now on");
+        km::diag::write ("#" + juce::String (instanceId) + " where the song starts in the project: sample "
+                         + juce::String (at) + " (" + juce::String ((double) at / rate, 4) + " s), " + why);
 }
 
 void KoolaidProcessor::forgetAnchor (const juce::String& why)
 {
     if (! anchor.valid) return;
     anchor.valid = false;
-    anchorVotes = 0;
     publishAnchor();
-    km::diag::write ("#" + juce::String (instanceId) + " FOLLOW MIX: where the song starts in the project is found again (" + why + ")");
+    km::diag::write ("#" + juce::String (instanceId) + " where the song starts in the project is heard again from the DAW (" + why + ")");
 }
 
 void KoolaidProcessor::keepAnchorCurrent()
@@ -1717,29 +1755,106 @@ void KoolaidProcessor::keepAnchorCurrent()
     if (anchor.valid)
     {
         const double rate = getSampleRate();
-        if (anchor.epoch != songEpoch)
-            forgetAnchor ("another copy of the song");
-        else if (anchor.offset != model.clipStartBar - model.firstBar)
+        if (anchor.offset != model.clipStartBar - model.firstBar)
             forgetAnchor ("its start bar changed");
         else if (rate > 0 && std::abs (rate - anchor.rate) > 0.5)
             forgetAnchor ("the sample rate changed");
     }
-    publishAnchor();   // (FOLLOW MIX switched on or off)
+    publishAnchor();
 }
 
-void KoolaidProcessor::voteForAnchor (const BarTake& t, bool exact)
+void KoolaidProcessor::hearDawAnchor()
 {
-    if (! t.locked || t.stored) return;
-    if (anchorVotesFor != t.anchor) { anchorVotesFor = t.anchor; anchorVotes = 0; }
-    ++anchorVotes;
-    // (the very same samples say so at once; bars that match best right here, two of them)
-    if (exact || anchorVotes >= 2)
+    keepAnchorCurrent();
+    const int serial = dawAnchorHeardSerial.load();
+    if (serial != dawAnchorHeardSeen)
     {
-        const auto music = model.music;
-        const double sr = music != nullptr ? music->sampleRate : engineRate;
-        storeAnchor (t.anchor, juce::String (exact ? "heard exactly in line" : "heard in line") + " at "
-                                   + km::formatBarPosition (model.sampleToBeat ((double) t.from, sr), model, false));
+        dawAnchorHeardSeen = serial;
+        const double forPpq = (model.clipStartBar - model.firstBar) * model.beatsPerBar();
+        if (std::abs (dawAnchorHeardFor.load() - forPpq) < 1.0e-9)
+            storeAnchor (dawAnchorHeard.load(), "heard from the DAW's position");
     }
+    if (followWaiting.load())
+    {
+        if (! followWaitLogged)
+            km::diag::write ("#" + juce::String (instanceId) + " FOLLOW MIX waits: where the song starts in the project (bar "
+                             + juce::String (model.clipStartBar) + ") isn't known from the DAW yet. Play from before it once"
+                             + (model.tempoChanges.empty() ? juce::String() : ", or from before the DAW's first tempo change") + ". Nothing is taken in until then");
+        followWaitLogged = true;
+    }
+    else if (! hostPlaying.load())
+        followWaitLogged = false;
+}
+
+bool KoolaidProcessor::checkTempoBySamples (double ppq, double bpm, juce::int64 hostSample, juce::String& how)
+{
+    const double sr = getSampleRate();
+    if (hostSample < 0 || sr <= 0.0 || ! (bpm > 0.0)) return false;
+    // where the song starts in the DAW's seconds (known from the DAW, see lockAnchor)
+    const int offset = model.clipStartBar - model.firstBar;
+    double startSec = 0.0;
+    if (offset != 0)
+    {
+        if (! anchor.valid || anchor.offset != offset || std::abs (anchor.rate - sr) > 0.5) return false;
+        startSec = (double) anchor.at / sr;
+    }
+    const double beat = ppq - offset * model.beatsPerBar();
+    if (beat <= 0.25 || beat > model.clipLengthBeats()) return false;
+    if (std::abs (model.bpmAt (beat) - bpm) > 1.0e-6) return false;   // (the tempo there is learned first)
+    const double heard = (double) hostSample / sr - startSec;   // seconds from the song's start, as the DAW played them
+    if (std::abs (heard - model.secondsAt (beat)) <= 0.0005)
+    {
+        sampleFixBeat = -1.0;
+        return false;
+    }
+    auto& tc = model.tempoChanges;
+    int k = -1;
+    for (int i = 0; i < (int) tc.size(); ++i)
+        if (tc[(size_t) i].beat <= beat + 1.0e-9) k = i; else break;
+    if (k < 0) return false;   // (one tempo from the song's start up to here, as the DAW says: nothing to move)
+    const double prev = k > 0 ? tc[(size_t) k - 1].beat : 0.0;
+    const double a = 60.0 / (k > 0 ? tc[(size_t) k - 1].bpm : model.bpm), b = 60.0 / tc[(size_t) k].bpm;
+    if (std::abs (a - b) < 1.0e-9) return false;
+    // seconds at 'beat' = seconds at the change before + (c - prev) at its tempo + (beat - c) at this one
+    double c = (heard - model.secondsAt (prev) + prev * a - beat * b) / (a - b);
+    if (! (c > prev + 1.0e-6 && c <= beat + 1.0e-6)) return false;
+    const double q = std::round (c * 4.0) / 4.0;
+    c = std::abs (q - c) < 0.002 ? q : std::round (c * 4096.0) / 4096.0;
+    const double old = tc[(size_t) k].beat, newBpm = tc[(size_t) k].bpm;
+    if (std::abs (c - old) < 1.0e-6) return false;
+    // Twice the same, from blocks apart (a DAW putting its position right just after a change
+    // isn't where its tempo track is), or where it was put right before
+    bool known = false;
+    for (const auto& f : tempoFixes)
+        if (std::abs (f.fixed - c) < 0.002 && std::abs (f.bpm - newBpm) < 1.0e-6) known = true;
+    if (! known && ! (sampleFixBeat >= 0.0 && std::abs (sampleFixBeat - c) < 0.002 && std::abs (sampleFixOld - old) < 1.0e-9))
+    {
+        sampleFixBeat = c;
+        sampleFixOld = old;
+        return false;
+    }
+    sampleFixBeat = -1.0;
+    const double offMs = 1000.0 * (heard - model.secondsAt (beat));
+    tc[(size_t) k].beat = c;
+    // the DAW will go on reporting it where it did: it goes here instead (see applyHeardTempo)
+    double reported = old;
+    for (auto it = tempoFixes.begin(); it != tempoFixes.end();)
+    {
+        if (std::abs (it->fixed - old) < 1.0e-6 && std::abs (it->bpm - newBpm) < 1.0e-6)
+        {
+            reported = it->reported;
+            it = tempoFixes.erase (it);
+        }
+        else
+            ++it;
+    }
+    if (std::abs (reported - c) > 1.0e-6)
+        tempoFixes.push_back ({ reported, c, newBpm, true });
+    auto txt = [] (double v) { return juce::String (v, 4).trimCharactersAtEnd ("0").trimCharactersAtEnd ("."); };
+    how = "where the DAW is in samples at " + km::formatBarPosition (beat, model, false) + " puts the change to "
+        + txt (newBpm) + " BPM at beat " + txt (c) + ", not " + txt (old) + " ("
+        + juce::String (offMs, 1) + " ms off before; where the DAW reports it: beat " + txt (reported) + ")";
+    return true;
 }
 
 bool KoolaidProcessor::nearTempoFix (double beat, double margin) const
@@ -1910,7 +2025,6 @@ void KoolaidProcessor::shiftSong (juce::int64 r)
     clip->name = old->name;
     clip->sampleRate = old->sampleRate;
     clip->lineage = newClipLineage();   // (different audio everywhere: analysed and rendered again)
-    ++songEpoch;
     clip->audio.setSize (old->audio.getNumChannels(), (int) newLen);
     clip->audio.clear();
     for (int ch = 0; ch < old->audio.getNumChannels(); ++ch)
@@ -2264,7 +2378,6 @@ void KoolaidProcessor::finishCapture()
         {
             sameSong = musicSource != nullptr && musicSource->name == s->name;
             musicSource = s;
-            ++songEpoch;
         }
         rebuildClips();
         if (settings.activeTab != 1)
@@ -2455,7 +2568,6 @@ bool KoolaidProcessor::loadAudioFile (const juce::File& file, int slot, juce::St
         const bool sameSong = musicSource != nullptr && musicSource->name == s->name;
         musicSource = s;
         model.music = makeClip (musicSource);
-        ++songEpoch;   // (where it starts in the project is found again: a new file may not start where the old one did)
         musicReplaced (sameSong);
         playhead.store (0);
     }
@@ -2466,7 +2578,7 @@ bool KoolaidProcessor::loadAudioFile (const juce::File& file, int slot, juce::St
 void KoolaidProcessor::clearSlot (int slot)
 {
     if (slot == 1) { drumSource = nullptr; model.drums = nullptr; }
-    else           { musicSource = nullptr; model.music = nullptr; playing.store (false); ++songEpoch; }
+    else           { musicSource = nullptr; model.music = nullptr; playing.store (false); }
     modelChanged (false);
 }
 
@@ -2708,17 +2820,19 @@ void KoolaidProcessor::getStateInformation (juce::MemoryBlock& destData)
     t.setProperty ("transitionsWhileRecording", settings.transitionsWhileRecording, nullptr);
     if (anchor.valid)
     {
-        // where the song starts in the project, in the DAW's samples (see lockAnchor)
-        t.setProperty ("songAnchor", juce::String (anchor.at), nullptr);
-        t.setProperty ("songAnchorRate", anchor.rate, nullptr);
-        t.setProperty ("songAnchorOffset", anchor.offset, nullptr);
+        // where the song starts in the project, in the DAW's samples, heard from the DAW (see
+        // lockAnchor). ("songAnchor" was found from the audio by 1.0.90, which a copy put in the
+        // wrong place could fool: never read)
+        t.setProperty ("dawAnchor", juce::String (anchor.at), nullptr);
+        t.setProperty ("dawAnchorRate", anchor.rate, nullptr);
+        t.setProperty ("dawAnchorOffset", anchor.offset, nullptr);
     }
     t.setProperty ("mixWobble", wobble.toText(), nullptr);
     t.setProperty ("mixWobbleLocked", wobbleLocked, nullptr);
     {
         juce::StringArray fx;   // "reported:fixed:bpm" per tempo change put right from the audio
         for (const auto& f : tempoFixes)
-            fx.add (juce::String (f.reported, 6) + ":" + juce::String (f.fixed, 6) + ":" + juce::String (f.bpm, 6));
+            fx.add (juce::String (f.reported, 6) + ":" + juce::String (f.fixed, 6) + ":" + juce::String (f.bpm, 6) + (f.exact ? ":1" : ""));
         t.setProperty ("tempoFixes", fx.joinIntoString (";"), nullptr);
     }
     t.setProperty ("previewLevel", outputParam->get(), nullptr);
@@ -2868,6 +2982,17 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
     }
     model.firstBar = (int) num ("firstBar", 1.0, -999.0, 999.0);
     model.clipStartBar = (int) num ("clipStartBar", model.clipStartBar, (double) model.firstBar, 100000.0);
+    if (model.firstBar < 0)
+    {
+        // No DAW counts its bars from below 0: an older version moved the numbers back a bar with
+        // each LINE IT UP it got wrong. The same place in the project, counted from 1 again.
+        const int was = model.clipStartBar, wasFirst = model.firstBar;
+        model.clipStartBar += 1 - model.firstBar;
+        model.firstBar = 1;
+        km::diag::write ("#" + juce::String (instanceId) + " bars were counted from " + juce::String (wasFirst)
+                         + ": counted from 1 again, like the DAW (the song's start bar " + juce::String (was) + " is "
+                         + juce::String (model.clipStartBar) + " now, the same place in the project)");
+    }
     model.zoneStart = num ("zoneStart", model.zoneStart, 0.0, 1.0e6);
     model.zoneEnd = num ("zoneEnd", model.zoneEnd, 0.0, 1.0e6);
     model.sensSnare = (float) num ("sensSnare", model.sensSnare, 0.0, 1.0);
@@ -2889,13 +3014,13 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
     setFollowMix ((bool) t.getProperty ("followMix", false));
     settings.transitionsWhileRecording = t.getProperty ("transitionsWhileRecording", false);
     anchor = {};
-    if (t.hasProperty ("songAnchor"))
+    if (t.hasProperty ("dawAnchor"))
     {
-        const auto at = t.getProperty ("songAnchor").toString().getLargeIntValue();
-        const double rate = t.getProperty ("songAnchorRate", 0.0);
-        const int offset = t.getProperty ("songAnchorOffset", 0);
-        if (rate > 0.0 && std::abs (at) < (juce::int64) 1 << 40 && offset == model.clipStartBar - model.firstBar)
-            anchor = { true, at, rate, offset, songEpoch };   // (checked against the sample rate when it plays)
+        const auto at = t.getProperty ("dawAnchor").toString().getLargeIntValue();
+        const double rate = t.getProperty ("dawAnchorRate", 0.0);
+        const int offset = t.getProperty ("dawAnchorOffset", 0);
+        if (rate > 0.0 && at >= 0 && at < (juce::int64) 1 << 40 && offset == model.clipStartBar - model.firstBar)
+            anchor = { true, at, rate, offset };   // (checked against the sample rate when it plays)
     }
     publishAnchor();
     wobble.fromText (t.getProperty ("mixWobble").toString());
@@ -2904,10 +3029,10 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
     for (const auto& item : juce::StringArray::fromTokens (t.getProperty ("tempoFixes").toString(), ";", ""))
     {
         const auto parts = juce::StringArray::fromTokens (item, ":", "");
-        if (parts.size() != 3) continue;
-        const TempoFix f { parts[0].getDoubleValue(), parts[1].getDoubleValue(), parts[2].getDoubleValue() };
+        if (parts.size() != 3 && parts.size() != 4) continue;
+        const TempoFix f { parts[0].getDoubleValue(), parts[1].getDoubleValue(), parts[2].getDoubleValue(), parts.size() == 4 && parts[3] == "1" };
         if (std::isfinite (f.reported) && std::isfinite (f.fixed) && f.reported > 0.0 && f.fixed > 0.0
-            && std::abs (f.reported - f.fixed) <= 1.0 && f.bpm >= 20.0 && f.bpm <= 400.0)
+            && std::abs (f.reported - f.fixed) <= 16.0 && f.bpm >= 20.0 && f.bpm <= 400.0)
             tempoFixes.push_back (f);
     }
     lastLineUpShift = 0;

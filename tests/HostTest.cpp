@@ -1570,7 +1570,8 @@ public:
             }
 
             // FOLLOW MIX: Koolaid Man's map wrong where play starts (one tempo, the song changes at
-            // bar 9): where the song starts is found from the audio, and nothing asks to LINE IT UP
+            // bar 9). The song at the project's start: it starts at the DAW's sample 0, nothing to
+            // find, and nothing asks to LINE IT UP
             {
                 KoolaidProcessor q;
                 q.setRateAndBufferSizeDetails (sr, bs);
@@ -1592,11 +1593,11 @@ public:
                 const int from44 = (int) std::lround (sampleOfPpq (44.0)) / bs * bs;
                 play (q, ph, song, from44, n, ppqAt, bpmAt, nullptr);
                 const auto& fs = q.getFollowStatus();
-                check (q.hasSongAnchor() && std::abs (q.getSongAnchor()) <= 2 && fs.outOfLineSerial == 0 && ! fs.isOutOfLine() && m.music == copy,
-                       "LOCKED FOLLOW MIX: played from after a tempo change Koolaid Man doesn't know, where the song starts is found ("
-                           + (q.hasSongAnchor() ? "sample " + juce::String (q.getSongAnchor()) : juce::String ("not found"))
-                           + "), no LINE IT UP, nothing taken in (" + (m.music == copy ? "copy kept" : "copy changed: " + fs.lastUpdate) + ")");
-                // from now on it plays from there wherever playing starts, whatever the DAW's beats say
+                check (q.hasSongAnchor() && q.getSongAnchor() == 0 && fs.outOfLineSerial == 0 && ! fs.isOutOfLine() && m.music == copy,
+                       "LOCKED FOLLOW MIX: played from after a tempo change Koolaid Man doesn't know, the song starts at the project's start (sample "
+                           + juce::String (q.getSongAnchor()) + "), no LINE IT UP, nothing taken in ("
+                           + (m.music == copy ? "copy kept" : "copy changed: " + fs.lastUpdate) + ")");
+                // it plays from there wherever playing starts, whatever the DAW's beats say
                 juce::AudioBuffer<float> a (2, n), b (2, n);
                 a.clear(); b.clear();
                 const int from60 = (int) std::lround (sampleOfPpq (52.0)) / bs * bs;
@@ -1607,7 +1608,53 @@ public:
                 check (maxDiff (a, b, from60, n - bs) < 1.0e-6 && maxDiff (a, song, from60, n - bs) > 0.05 && m.music == copy && fs.outOfLineSerial == 0,
                        "LOCKED FOLLOW MIX: ...and the transition plays from it the same whatever the DAW's beats say ("
                            + juce::String (maxDiff (a, b, from60, n - bs), 7) + " apart), still nothing to line up or take in");
-                // saved with the project, and found again once the song moves in Koolaid Man
+                q.setPlayHead (nullptr);
+                q.releaseResources();
+            }
+
+            // The song 2 bars into the project (bar 3): where it starts is heard from the DAW, never
+            // guessed from the audio. Until then FOLLOW MIX takes nothing in
+            {
+                const double off = 8.0 * spbA;   // (the DAW at 148 before the song)
+                auto hostPpq = [&] (double i) { return i < off ? i / spbA : 8.0 + ppqAt (i - off); };
+                auto hostBpm = [&] (double i) { return i < off ? bA : bpmAt (i - off); };
+                const int hn = n + (int) off;
+                juce::AudioBuffer<float> inDaw (2, hn);
+                inDaw.clear();
+                for (int ch = 0; ch < 2; ++ch) inDaw.copyFrom (ch, (int) off, song, ch, 0, n);
+                KoolaidProcessor q;
+                q.setRateAndBufferSizeDetails (sr, bs);
+                q.prepareToPlay (sr, bs);
+                q.loadAudioFile (f, 0, er);
+                auto& m = q.getModel();
+                m.tempoSync = false;
+                m.bpm = bA;
+                m.tempoChanges = { { 31.0, bB } };   // (a beat early)
+                m.clipStartBar = 3;
+                m.zoneStart = 56.0;
+                m.zoneEnd = 60.0;
+                q.modelChanged (false);
+                waitForRender (q);
+                q.setSyncPreview (true);
+                q.setFollowMix (true);
+                FakePlayHead ph;
+                q.setPlayHead (&ph);
+                const auto copy = m.music;
+                const int from52 = (int) std::lround (off + sampleOfPpq (44.0)) / bs * bs;
+                play (q, ph, inDaw, from52, hn, hostPpq, hostBpm, nullptr);
+                const auto& fs = q.getFollowStatus();
+                check (! q.hasSongAnchor() && m.music == copy && fs.outOfLineSerial == 0,
+                       "LOCKED FOLLOW MIX: the song at bar 3, played from after a tempo change: where it starts isn't guessed, nothing taken in, no LINE IT UP");
+                const juce::int64 want = (juce::int64) std::llround (off);
+                play (q, ph, inDaw, 0, (int) (off + 4.0 * spbA), hostPpq, hostBpm, nullptr);   // (across its start)
+                check (q.hasSongAnchor() && std::abs (q.getSongAnchor() - want) <= 1,
+                       "LOCKED FOLLOW MIX: ...played across its start, it's where the DAW was there (sample "
+                           + juce::String (q.hasSongAnchor() ? q.getSongAnchor() : -1) + ", " + juce::String (want) + " in the DAW)");
+                play (q, ph, inDaw, from52, hn, hostPpq, hostBpm, nullptr);
+                check (m.music == copy && fs.outOfLineSerial == 0 && ! fs.isOutOfLine(),
+                       "LOCKED FOLLOW MIX: ...and from after the change, with Koolaid Man's change a beat off, nothing changes in the copy ("
+                           + (m.music == copy ? juce::String ("kept") : "changed: " + fs.lastUpdate) + ")");
+                // saved with the project, and heard again once the song moves in Koolaid Man
                 juce::MemoryBlock state;
                 q.getStateInformation (state);
                 {
@@ -1619,9 +1666,79 @@ public:
                     check (q2.hasSongAnchor() && q2.getSongAnchor() == q.getSongAnchor(), "LOCKED FOLLOW MIX: where the song starts is saved with the project");
                     q2.getModel().clipStartBar += 1;
                     pump (200);
-                    check (! q2.hasSongAnchor(), "LOCKED FOLLOW MIX: ...and found again when its start bar is changed");
+                    check (! q2.hasSongAnchor(), "LOCKED FOLLOW MIX: ...and heard again when its start bar is changed");
                     q2.releaseResources();
                 }
+                // a DAW stopped where its tempo has been one from its start says it too
+                {
+                    KoolaidProcessor q3;
+                    q3.setRateAndBufferSizeDetails (sr, bs);
+                    q3.prepareToPlay (sr, bs);
+                    q3.loadAudioFile (f, 0, er);
+                    q3.getModel().clipStartBar = 3;
+                    q3.modelChanged (false);
+                    FakePlayHead ph3;
+                    q3.setPlayHead (&ph3);
+                    ph3.set (20.0, false, bA, (juce::int64) std::llround (20.0 * spbA));
+                    juce::AudioBuffer<float> b3 (2, bs);
+                    b3.clear();
+                    q3.processBlock (b3, mb);
+                    pump (200);
+                    check (q3.hasSongAnchor() && std::abs (q3.getSongAnchor() - want) <= 1,
+                           "LOCKED FOLLOW MIX: ...or the DAW stopped before any tempo change (sample "
+                               + juce::String (q3.hasSongAnchor() ? q3.getSongAnchor() : -1) + ")");
+                    q3.setPlayHead (nullptr);
+                    q3.releaseResources();
+                }
+                q.setPlayHead (nullptr);
+                q.releaseResources();
+            }
+
+            // Bars counted from -8 (an older version moved them back a bar with each LINE IT UP it
+            // got wrong): counted from 1 again, the song where it was in the project
+            {
+                KoolaidProcessor q;
+                q.setRateAndBufferSizeDetails (sr, bs);
+                q.prepareToPlay (sr, bs);
+                q.loadAudioFile (f, 0, er);
+                q.getModel().firstBar = -8;
+                q.getModel().clipStartBar = -8;
+                juce::MemoryBlock state;
+                q.getStateInformation (state);
+                KoolaidProcessor q2;
+                q2.setRateAndBufferSizeDetails (sr, bs);
+                q2.prepareToPlay (sr, bs);
+                q2.setStateInformation (state.getData(), (int) state.getSize());
+                pump (100);
+                check (q2.getModel().firstBar == 1 && q2.getModel().clipStartBar == 1 && q2.hasSongAnchor() && q2.getSongAnchor() == 0,
+                       "bars counted from -8 count from 1 again, the song still at the project's start (start bar "
+                           + juce::String (q2.getModel().clipStartBar) + ", bars from " + juce::String (q2.getModel().firstBar) + ")");
+                q2.releaseResources();
+                q.releaseResources();
+            }
+
+            // TEMPO: a change Koolaid Man heard 0.66 beats early (as Cubase reports it) is put where
+            // the DAW's position in samples says it is, from any play after it
+            {
+                KoolaidProcessor q;
+                q.setRateAndBufferSizeDetails (sr, bs);
+                q.prepareToPlay (sr, bs);
+                q.loadAudioFile (f, 0, er);
+                auto& m = q.getModel();
+                m.tempoSync = true;
+                m.bpm = bA;
+                m.tempoChanges = { { 31.3384, bB } };
+                q.modelChanged (false);
+                FakePlayHead ph;
+                q.setPlayHead (&ph);
+                const int from44 = (int) std::lround (sampleOfPpq (44.0)) / bs * bs;
+                play (q, ph, song, from44, from44 + 60 * bs, ppqAt, bpmAt, nullptr);
+                const bool fixed = m.tempoChanges.size() == 1 && m.tempoChanges[0].beat == 32.0 && m.tempoChanges[0].bpm == bB && m.bpm == bA;
+                // played across it: it stays there
+                play (q, ph, song, (int) std::lround (sampleOfPpq (28.0)) / bs * bs, from44 + 20 * bs, ppqAt, bpmAt, nullptr);
+                check (fixed && m.tempoChanges.size() == 1 && m.tempoChanges[0].beat == 32.0,
+                       "TEMPO: a change heard 0.66 beats early is put where the DAW's samples say (beat "
+                           + (m.tempoChanges.empty() ? juce::String ("none") : juce::String (m.tempoChanges[0].beat, 4)) + ")");
                 q.setPlayHead (nullptr);
                 q.releaseResources();
             }
