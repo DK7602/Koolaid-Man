@@ -962,6 +962,18 @@ bool mergeTempoPass (double& bpm, std::vector<TempoChange>& changes, const Tempo
             if (c.beat < from - 1.0e-9) out.push_back (c);
         if (from <= 1.0e-9) bpm = heardAtFrom;
         else out.push_back ({ from, heardAtFrom });
+        // The map's changes in the pass's last beat stay, unless the pass heard one near them: a
+        // DAW can report a change a little after it happens (Cubase reports the change at bar 118
+        // at beat 468.2 when it's at 468), so a pass that stops (or gets read) just past it hasn't
+        // heard it yet. Dropping it there flipped the song's tempo back and forth with each play
+        // across the change.
+        for (const auto& c : changes)
+        {
+            if (c.beat <= juce::jmax (from, to - 1.0) + 1.0e-9 || c.beat > to + 1.0e-9) continue;
+            bool heard = false;
+            for (const auto& h : inside) heard = heard || std::abs (h.beat - c.beat) <= 1.0;
+            if (! heard) out.push_back (c);
+        }
         out.insert (out.end(), inside.begin(), inside.end());
         for (const auto& c : changes)
             if (c.beat > to + 1.0e-9) out.push_back (c);

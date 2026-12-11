@@ -2232,6 +2232,20 @@ int main (int argc, char** argv)
         if (! (bpm == 148.0 && map.size() == 1 && map[0].beat == 400.0 && map[0].bpm == 134.0)) fail ("playing through the edited change");
         if (! mergeTempoPoint (bpm, map, 410.0, 140.0) || map[0].bpm != 140.0) fail ("stopped inside the second part");
         if (mergeTempoPoint (bpm, map, 400.05, 148.0)) fail ("stopped right on the change");
+        {
+            // Cubase reports a change a little after it happens: a pass read just past the change
+            // still says the old tempo. The change stays (it flipped out and back with each play).
+            double b2 = 148.0; std::vector<TempoChange> m2 { { 468.0, 124.0 } };
+            TempoPass q; q.from = 400.0; q.to = 468.2; q.startBpm = 148.0;
+            if (mergeTempoPass (b2, m2, q, 700.0) || ! (m2.size() == 1 && m2[0].beat == 468.0 && m2[0].bpm == 124.0))
+                fail ("a pass read just past a change dropped it");
+            q.to = 470.0;   // well past it at the old tempo: the change is gone (moved or deleted)
+            if (! mergeTempoPass (b2, m2, q, 700.0) || ! m2.empty()) fail ("a pass well past a deleted change kept it");
+            m2 = { { 468.0, 124.0 } };
+            q.to = 468.5; q.changes = { { 468.2, 130.0 } };   // the second tempo edited: the pass's change wins
+            mergeTempoPass (b2, m2, q, 700.0);
+            if (! (m2.size() == 1 && m2[0].beat == 468.2 && m2[0].bpm == 130.0)) fail ("a pass hearing an edited change near the end");
+        }
         // A song whose map has no change (yet) heard at another tempo mid-song: that tempo from
         // there on, not the whole song's (it may have a change before it that wasn't heard yet;
         // the whole song's tempo flipping with each play was the result). Where the DAW's

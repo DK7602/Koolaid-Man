@@ -462,6 +462,14 @@ private:
     std::map<int, BarTake> takes;
     struct MixPatch { juce::int64 start = 0, end = 0; juce::AudioBuffer<float> audio; };
     std::vector<MixPatch> readyPatches;
+    // Bars that sounded changed by a little (more than the mix moves between plays on its own, not
+    // by much): taken in only once the next play of the bar hears the same change. A mix with
+    // something in it that never plays the same twice (a live mic, noise, an effect with
+    // randomness) had those bars taken in with every play, and the transitions on them asked to
+    // be played again and again. Keyed by where the bar starts in the song's samples.
+    struct Unconfirmed { juce::int64 from = 0, to = 0; juce::AudioBuffer<float> audio; juce::uint64 lineage = 0; };
+    std::map<juce::int64, Unconfirmed> unconfirmed;
+    void forgetUnconfirmed (juce::int64 from, juce::int64 to);   // the ones overlapping this
     juce::AudioBuffer<float> tapeScratch;
     juce::int64 tapeNext = -1;                   // where the next block should start (to spot jumps)
     juce::uint32 lastPatchMs = 0;
@@ -543,10 +551,10 @@ private:
     // what FOLLOW MIX made of one play (start to stop), written to the log when it stops
     struct PassReport
     {
-        int same = 0, wobble = 0, changed = 0, shifted = 0, silent = 0, tooShort = 0, jumps = 0, unsure = 0;
-        juce::StringArray changedBars, jumpNotes, lagNotes;
+        int same = 0, wobble = 0, changed = 0, held = 0, shifted = 0, silent = 0, tooShort = 0, jumps = 0, unsure = 0;
+        juce::StringArray changedBars, heldBars, jumpNotes, lagNotes;
         juce::int64 anchor = 0; bool locked = false, exact = false;   // (where the song started in the DAW's samples, for the last take)
-        bool any() const { return same + wobble + changed + shifted + silent + tooShort + jumps + unsure > 0; }
+        bool any() const { return same + wobble + changed + held + shifted + silent + tooShort + jumps + unsure > 0; }
     } pass;
     bool passPlaying = false;
     void logPassReport();

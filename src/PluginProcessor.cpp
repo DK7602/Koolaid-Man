@@ -963,6 +963,7 @@ void KoolaidProcessor::setFollowMix (bool on)
     {
         takes.clear();
         readyPatches.clear();
+        unconfirmed.clear();
         followStatus.replay.clear();
         cleanHeard.clear();
         replayVersion.clear();
@@ -1057,6 +1058,7 @@ void KoolaidProcessor::takeInMix()
         alignOffsetSeen = offset;
         alignLineageSeen = music != nullptr ? music->lineage : 0;
         heldTakes.clear();
+        unconfirmed.clear();
         runCurve.clear();
         runHere = 0.0;
         followStatus.outOfLineBars = 0;
@@ -1194,6 +1196,7 @@ void KoolaidProcessor::takeInMix()
         takes.clear();
         readyPatches.clear();
         heldTakes.clear();
+        unconfirmed.clear();
         runCurve.clear();
         tapeNext = -1;
         return;
@@ -1327,7 +1330,8 @@ void KoolaidProcessor::judgeTake (const BarTake& t, bool waveChanged, bool displ
     const auto music = model.music;
     if (n <= 0 || music == nullptr) return;
     const double sr = music->sampleRate;
-    bool changed = waveChanged;
+    bool changed = waveChanged, held = false;
+    juce::String agreeNote;
     if (waveChanged)
     {
         const int off = (int) (t.from - t.start), from = (int) t.from;
@@ -1357,6 +1361,66 @@ void KoolaidProcessor::judgeTake (const BarTake& t, bool waveChanged, bool displ
         // tempo map is nothing like the song there, and 'effects that vary' grew to swallow real changes)
         if (fromAPlay && ! warming && ! displaced && (t.stored || ! t.locked)) wobble.add (bc);
         if (! changed) { ++followStatus.wobbleBars; ++pass.wobble; }
+
+        // Changed by a little: taken in once the next play hears the same change (see 'unconfirmed').
+        // Two plays of a bar you changed differ from each other only as much as the mix moves on
+        // its own; two plays of a bar with something in it that never plays the same twice differ
+        // from each other as much as from the copy. Changed by a lot: taken in at once.
+        if (changed && ! displaced)
+        {
+            auto excess = [] (const km::BandChange& c, const km::WobbleLearner::Limits& l)
+            {
+                return juce::jmax (c.meanDb / juce::jmax (0.01, l.meanDb), c.maxDb / juce::jmax (0.01, l.maxDb),
+                                   c.lowMaxDb / juce::jmax (0.01, l.lowDb));
+            };
+            const auto loose = wobble.limits (true, warming);   // (as much as two plays differ)
+            const double big = excess (bc, loose);
+            if (big >= 6.0)
+                agreeNote = "; " + juce::String (big, 1) + " times what plays differ by: taken in at once";
+            else
+            {
+                bool agrees = false;
+                const auto it = unconfirmed.find (t.start);
+                if (it != unconfirmed.end() && it->second.lineage == music->lineage)
+                {
+                    const auto& h = it->second;
+                    const juce::int64 lo = juce::jmax (t.from, h.from), hi = juce::jmin (t.to, h.to);
+                    if (hi - lo >= juce::jmax ((juce::int64) (0.5 * sr), n / 2))
+                    {
+                        const int m = (int) (hi - lo), at = (int) (lo - t.start), hat = (int) (lo - h.from);
+                        const float* tc[2] = { t.audio.getReadPointer (0, at), t.audio.getReadPointer (1, at) };
+                        const float* hc[2] = { h.audio.getReadPointer (0, hat), h.audio.getReadPointer (1, hat) };
+                        const float* cc[2] = { music->audio.getReadPointer (0, (int) lo), music->audio.getReadPointer (juce::jmin (1, last), (int) lo) };
+                        const double th = excess (km::bandChange (tc, hc, 2, m, sr), loose);
+                        const double tcx = excess (km::bandChange (tc, cc, 2, m, sr), lim);
+                        const double hcx = excess (km::bandChange (hc, cc, 2, m, sr), lim);
+                        agrees = th <= 1.0 && th < 0.5 * juce::jmin (tcx, hcx);
+                        agreeNote = "; against the play before: " + juce::String (th, 2) + " of what plays differ by (both against the copy: "
+                                    + juce::String (tcx, 2) + ", " + juce::String (hcx, 2) + " of the limits) -> "
+                                    + (agrees ? "the same change" : "not the same");
+                    }
+                }
+                if (agrees)
+                    unconfirmed.erase (it);
+                else
+                {
+                    held = true;
+                    changed = false;
+                    auto& u = unconfirmed[t.start];
+                    u.from = t.from;
+                    u.to = t.to;
+                    u.lineage = music->lineage;
+                    u.audio.setSize (2, (int) n, false, false, true);
+                    for (int ch = 0; ch < 2; ++ch)
+                        u.audio.copyFrom (ch, 0, t.audio, ch, (int) (t.from - t.start), (int) n);
+                    while (unconfirmed.size() > 32)   // (the furthest from this one)
+                    {
+                        const auto first = unconfirmed.begin(), lastOne = std::prev (unconfirmed.end());
+                        unconfirmed.erase (t.start - first->first > lastOne->first - t.start ? first : lastOne);
+                    }
+                }
+            }
+        }
         if (mixLogLines < 400)
         {
             ++mixLogLines;
@@ -1369,7 +1433,9 @@ void KoolaidProcessor::judgeTake (const BarTake& t, bool waveChanged, bool displ
                              + (warming ? ", just after the start" : "") + "; limits " + juce::String (lim.meanDb, 2) + " / "
                              + juce::String (lim.maxDb, 1) + " / " + juce::String (lim.lowDb, 1) + " dB -> "
                              + (displaced ? "Koolaid Man's copy here is the song from somewhere else: replaced"
-                                          : changed ? "changed" : "same sound (effects that vary each pass), kept"));
+                                          : changed ? "changed" : held ? "changed? held until the next play hears the same change"
+                                                                       : "same sound (effects that vary each pass), kept")
+                             + agreeNote);
         }
     }
 
@@ -1379,8 +1445,15 @@ void KoolaidProcessor::judgeTake (const BarTake& t, bool waveChanged, bool displ
         if (pass.changedBars.size() < 40)
             pass.changedBars.addIfNotAlreadyThere (km::formatBarPosition (model.sampleToBeat ((double) t.from, sr), model, false));
     }
+    else if (held)
+    {
+        ++pass.held;
+        if (pass.heldBars.size() < 40)
+            pass.heldBars.addIfNotAlreadyThere (km::formatBarPosition (model.sampleToBeat ((double) t.from, sr), model, false));
+    }
     else if (! waveChanged)
         ++pass.same;
+    if (! held) unconfirmed.erase (t.start);   // (heard the same, or taken in)
 
     // the transitions on these bars
     const auto shown = currentResult != nullptr ? currentResult->source : nullptr;
@@ -1430,9 +1503,11 @@ void KoolaidProcessor::logPassReport()
     if (! pass.any()) return;
     const auto music = model.music;
     juce::String s = "#" + juce::String (instanceId) + " FOLLOW MIX, this play: "
-                   + juce::String (pass.same + pass.wobble + pass.changed + pass.shifted) + " bar takes checked: "
+                   + juce::String (pass.same + pass.wobble + pass.changed + pass.held + pass.shifted) + " bar takes checked: "
                    + juce::String (pass.same) + " the same, " + juce::String (pass.wobble) + " the same sound (effects vary), "
                    + juce::String (pass.changed) + " changed" + (pass.changedBars.isEmpty() ? juce::String() : " (" + pass.changedBars.joinIntoString (", ") + ")")
+                   + ", " + juce::String (pass.held) + " changed a little, held until the next play hears the same"
+                   + (pass.heldBars.isEmpty() ? juce::String() : " (" + pass.heldBars.joinIntoString (", ") + ")")
                    + ", " + juce::String (pass.shifted) + " out of line, " + juce::String (pass.unsure) + " left until it's clear whether they're in line, "
                    + juce::String (pass.silent) + " silent, " + juce::String (pass.tooShort) + " too short to judge; "
                    + juce::String (pass.jumps) + " jumps in the position"
@@ -1999,6 +2074,7 @@ bool KoolaidProcessor::healTempoChange (const BarTake& first, const BarTake& las
         // dropped by takeInMix: this runs while it goes through them)
         tapeMinRequest = lastRequestId;
         takesStale = true;
+        unconfirmed.clear();
         return true;
     }
     return false;
@@ -2116,6 +2192,7 @@ void KoolaidProcessor::applyMixPatches()
             clip->audio.copyFrom (ch, (int) a, p.audio, juce::jmin (ch, p.audio.getNumChannels() - 1), 0, (int) (b - a));
         clip->patches.push_back ({ clip->version, a, b });
         km::addSpan (clip->fromPlays, a, b);
+        forgetUnconfirmed (a, b);   // (heard against the copy as it was)
         lo = juce::jmin (lo, a);
         hi = juce::jmax (hi, b);
         followStatus.barsUpdated += juce::jmax (1, (int) std::lround (model.sampleToBeat ((double) (b - a), clip->sampleRate) / model.beatsPerBar()));
@@ -2147,6 +2224,13 @@ void KoolaidProcessor::applyMixPatches()
     lastPatchMs = followStatus.lastUpdateMs;
     km::diag::write ("#" + juce::String (instanceId) + " FOLLOW MIX: the mix changed, updated " + followStatus.lastUpdate);
     modelChanged (false);   // (the edit state is unchanged: no undo step)
+}
+
+void KoolaidProcessor::forgetUnconfirmed (juce::int64 from, juce::int64 to)
+{
+    for (auto it = unconfirmed.begin(); it != unconfirmed.end();)
+        if (it->second.from < to && it->second.to > from) it = unconfirmed.erase (it);
+        else ++it;
 }
 
 void KoolaidProcessor::requestRender()
