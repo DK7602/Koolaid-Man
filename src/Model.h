@@ -421,13 +421,16 @@ struct TempoPass
     double from = 0.0, to = 0.0, startBpm = 0.0;
     std::vector<TempoChange> changes;
     bool open = false;   // still playing
+    // The DAW's position in samples says its tempo has been 'startBpm' all the way from its start
+    // (where it was in samples is where it would be at that tempo): heard from there, as it were.
+    bool sameFromStart = false;
 };
 
 /** Builds TempoPasses from what the audio thread reports, block by block (message thread). */
 class TempoLearner
 {
 public:
-    void start (double ppq, double bpm);
+    void start (double ppq, double bpm, bool sameFromStart = false);
     void progress (double ppq, double bpm);
     void change (double ppq, double bpm);
     void end (double ppq);
@@ -445,16 +448,17 @@ private:
 };
 
 /** Merges a pass, moved to clip beats, into a song's tempo (bpm at the clip's start + changes).
-    Inside [pass.from, pass.to] what was heard replaces the map; before it the map stays; after
-    it the tempo heard last carries on up to the map's next change. A pass that starts mid-song
-    on a song with no changes yet and hears no change itself sets the whole song's tempo (a DAW
-    without a tempo track, whose tempo was changed). Returns true when the map changed. */
+    Inside [pass.from, pass.to] what was heard replaces the map (from the song's start when the
+    pass is 'sameFromStart'); before it the map stays; after it the tempo heard last carries on up
+    to the map's next change. A pass that starts mid-song at another tempo is that tempo from
+    there on, not the whole song's: the song may have a change before it that wasn't heard yet.
+    Returns true when the map changed. */
 bool mergeTempoPass (double& bpm, std::vector<TempoChange>& changes, const TempoPass& clipPass, double clipBeats);
 
-/** The DAW's tempo at one point (stopped). With no changes known it is the whole song's tempo;
-    otherwise it updates the stretch between the changes that it falls in. Returns true when the
-    map changed. */
-bool mergeTempoPoint (double& bpm, std::vector<TempoChange>& changes, double beat, double hostBpm);
+/** The DAW's tempo at one point (stopped). It updates the stretch between the changes it falls in;
+    with no changes known, at the song's start (or 'sameFromStart') it's the whole song's tempo,
+    further in it's the tempo from there on. Returns true when the map changed. */
+bool mergeTempoPoint (double& bpm, std::vector<TempoChange>& changes, double beat, double hostBpm, bool sameFromStart = false);
 
 struct DropModel
 {

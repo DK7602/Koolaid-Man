@@ -1220,6 +1220,8 @@ void KoolaidEditor::showGearMenu()
     menu.addSubMenu ("Zone Snap (hold Shift for free)", snapMenu);
     previewMenu.addItem (20, "Replace Track Audio In The Zone", true, s.previewReplaces);
     previewMenu.addItem (21, "Layer On Top Of Track Audio", true, ! s.previewReplaces);
+    previewMenu.addSeparator();
+    previewMenu.addItem (22, "Play Transitions While Recording", true, s.transitionsWhileRecording);
     menu.addSubMenu ("In-Sync Preview", previewMenu);
     const float sizes[] = { 0.5f, 0.6f, 0.72f, 0.85f, 1.0f, 1.25f };
     for (int i = 0; i < 6; ++i)
@@ -1264,6 +1266,13 @@ void KoolaidEditor::showGearMenu()
         else if (r >= 10 && r <= 12) { st.snap = r - 10; }
         else if (r >= 80 && r < 80 + km::rollStyleNames().size()) { st.rollStyle = r - 80; }
         else if (r == 20 || r == 21) { st.previewReplaces = r == 20; zoneEdited(); }
+        else if (r == 22)
+        {
+            st.transitionsWhileRecording = ! st.transitionsWhileRecording;
+            zoneEdited();
+            waveform.showMessage (st.transitionsWhileRecording ? "TRANSITIONS PLAY WHILE YOUR DAW RECORDS"
+                                                               : "WHILE YOUR DAW RECORDS, KOOLAID MAN STEPS ASIDE (YOU HEAR YOUR TAKE)");
+        }
         else if (r >= 30 && r < 36)  { setSize (juce::roundToInt (designW * sizes[r - 30]), juce::roundToInt (designH * sizes[r - 30])); }
         else if (r == 40) km::exportFolder().startAsProcess();
         else if (r == 41) km::userPresetFolder().startAsProcess();

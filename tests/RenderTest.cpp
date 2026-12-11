@@ -2232,9 +2232,31 @@ int main (int argc, char** argv)
         if (! (bpm == 148.0 && map.size() == 1 && map[0].beat == 400.0 && map[0].bpm == 134.0)) fail ("playing through the edited change");
         if (! mergeTempoPoint (bpm, map, 410.0, 140.0) || map[0].bpm != 140.0) fail ("stopped inside the second part");
         if (mergeTempoPoint (bpm, map, 400.05, 148.0)) fail ("stopped right on the change");
+        // A song whose map has no change (yet) heard at another tempo mid-song: that tempo from
+        // there on, not the whole song's (it may have a change before it that wasn't heard yet;
+        // the whole song's tempo flipping with each play was the result). Where the DAW's
+        // position in samples says its tempo is that one from its start, it's the whole song's.
         double flat = 130.0; std::vector<TempoChange> none;
         p.from = 100.0; p.to = 200.0; p.startBpm = 150.0; p.changes.clear();
+        if (! mergeTempoPass (flat, none, p, 600.0) || flat != 130.0 || none.size() != 1 || none[0].beat != 100.0 || none[0].bpm != 150.0)
+            fail ("a song with no known change, heard at another tempo mid-song: " + juce::String (flat) + " + " + juce::String ((int) none.size()));
+        flat = 130.0; none.clear();
+        p.sameFromStart = true;
         if (! mergeTempoPass (flat, none, p, 600.0) || flat != 150.0 || ! none.empty()) fail ("a song with one tempo, changed in the DAW");
+        p.sameFromStart = false;
+        // the tempo change taken out in the DAW: what it says from its start replaces the map up to there
+        {
+            double b2 = 148.0; std::vector<TempoChange> two { { 400.0, 124.0 } };
+            TempoPass q; q.from = 450.0; q.to = 470.0; q.startBpm = 148.0; q.sameFromStart = true;
+            if (! mergeTempoPass (b2, two, q, 600.0) || b2 != 148.0 || ! two.empty()) fail ("a tempo change taken out in the DAW (played past it)");
+            two = { { 400.0, 124.0 } };
+            if (! mergeTempoPoint (b2, two, 460.0, 148.0, true) || b2 != 148.0 || ! two.empty()) fail ("a tempo change taken out in the DAW (stopped past it)");
+            // stopped mid-song with no change known, at another tempo: from there on
+            double b3 = 124.0; std::vector<TempoChange> none3;
+            if (! mergeTempoPoint (b3, none3, 120.0, 148.0) || b3 != 124.0 || none3.size() != 1 || none3[0].beat != 120.0)
+                fail ("stopped mid-song at another tempo: " + juce::String (b3) + " + " + juce::String ((int) none3.size()));
+            if (! mergeTempoPoint (b3, none3, 0.0, 148.0) || b3 != 148.0) fail ("stopped at the start at another tempo");
+        }
 
         // a song recorded with that tempo track: 8 bars at 148 then 8 bars at 136
         const auto a = makeBeat (sr, 148.0, 8), b = makeBeat (sr, 136.0, 8);

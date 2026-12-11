@@ -54,6 +54,7 @@ struct SessionSettings
     int snap = 1;                  // 0 bar, 1 beat, 2 sixteenth
     int rollStyle = 0;             // ROLL style: index into km::rollStyleNames() (0 = any)
     bool followMix = false;        // FOLLOW MIX: keep the song up to date from what the DAW plays into it
+    bool transitionsWhileRecording = false;   // while the DAW records: play the transitions (or step aside)
 };
 
 class KoolaidProcessor : public juce::AudioProcessor,
@@ -222,6 +223,9 @@ public:
         juce::String slipBar;              // where (e.g. "137.4")
     };
     const FollowStatus& getFollowStatus() const { return followStatus; }
+    /** Where the song starts in the project, in the DAW's samples, once FOLLOW MIX has found it. */
+    bool hasSongAnchor() const { return anchor.valid; }
+    juce::int64 getSongAnchor() const { return anchor.at; }
     /** Your ears have the final say: clear PLAY AGAIN everywhere (and "missed some audio"). */
     void markFollowUpToDate();
     /** Puts the song where the DAW plays it (after FOLLOW MIX found it out of line). Whole bars:
@@ -364,6 +368,31 @@ private:
     std::atomic<int> slipCount { 0 };           // (audio thread -> message thread)
     std::atomic<double> slipDawBpm { 0.0 }, slipAtPpq { 0.0 };
     int slipCountSeen = 0;
+    // Locked to the DAW's position in samples (audio thread). Where the song is never comes from a
+    // tempo map while it plays: the DAW plays its audio sample after sample whatever its tempo
+    // track says, so 'the DAW's sample position minus where the song starts' is exact everywhere.
+    // Where it starts ('anchor', in the DAW's samples) is known once FOLLOW MIX has heard the song
+    // in line (saved with the project); until then it's worked out once per play from the bar the
+    // song starts on and the tempo map.
+    juce::int64 lockAnchor = 0, lockNextHost = -1;
+    bool lockOn = false, lockFromStored = false, lockJumped = false;
+    int lockSerialSeen = -1;
+    std::atomic<juce::int64> anchorStored { 0 };   // (message thread -> audio thread)
+    std::atomic<bool> anchorStoredValid { false }, playWhileRecording { false }, hostRecording { false };
+    std::atomic<int> anchorSerial { 0 };            // (bumped on every change: the audio thread takes it at once)
+    // the stored anchor (message thread): what it was found against, so it's forgotten when the song
+    // is moved in Koolaid Man (start bar, a new copy) or the sample rate changes
+    struct SongAnchor { bool valid = false; juce::int64 at = 0; double rate = 0.0; int offset = 0, epoch = 0; } anchor;
+    int songEpoch = 0;                              // (a new copy of the song: loaded, captured, moved)
+    int anchorVotes = 0;                            // bars heard in line this play with the anchor worked out
+    juce::int64 anchorVotesFor = 0;
+    void storeAnchor (juce::int64 at, const juce::String& why);
+    void forgetAnchor (const juce::String& why);
+    void keepAnchorCurrent();
+    void publishAnchor();
+    bool anchorPublished = false;
+    juce::int64 anchorPublishedAt = 0;
+
     // LIVE PADS
     void processMain (juce::AudioBuffer<float>&);
     void processLive (juce::AudioBuffer<float>&, juce::MidiBuffer&);
@@ -376,14 +405,15 @@ private:
 
     // ---- the DAW's tempo track, learned as it plays: the audio thread reports what it hears
     // (where playing starts and stops, where the tempo changes), the timer builds the map
-    struct TempoEvent { int type = 0; double ppq = 0.0, bpm = 0.0; };   // type: TempoEventType
+    struct TempoEvent { int type = 0; double ppq = 0.0, bpm = 0.0; bool sameFromStart = false; };   // type: TempoEventType
     enum TempoEventType { tempoStart, tempoProgress, tempoChange, tempoEnd, tempoStopped };
     static constexpr int tempoFifoSize = 4096;
     std::array<TempoEvent, tempoFifoSize> tempoEvents;
     juce::AbstractFifo tempoFifo { tempoFifoSize };
     std::atomic<bool> tempoLost { false };
-    void pushTempo (int type, double ppq, double bpm) noexcept;
-    void hearTempo (bool playing, double ppq, double bpm, int numSamples, double sr) noexcept;   // audio thread
+    void pushTempo (int type, double ppq, double bpm, bool sameFromStart = false) noexcept;
+    // (hostSample < 0: the DAW doesn't say where it is in samples)
+    void hearTempo (bool playing, double ppq, double bpm, int numSamples, double sr, juce::int64 hostSample = -1) noexcept;   // audio thread
     bool tlPlaying = false;                      // audio thread
     double tlPpq = 0.0, tlBpm = 0.0, tlSeconds = 0.0, tlSinceReport = 0.0, tlStopPpq = -1.0e9, tlStopBpm = 0.0;
     km::TempoChangeRefiner tlRefiner;            // audio thread
@@ -393,7 +423,11 @@ private:
 
     // ---- FOLLOW MIX: the audio thread copies what comes in (with where it sits in the song) into
     // a queue; the timer compares it bar by bar with the song and patches the bars that changed
-    struct TapeHead { juce::int64 pos = 0; int len = 0; int requestId = 0; };   // (the render whose tempo map placed it)
+    struct TapeHead
+    {
+        juce::int64 pos = 0; int len = 0; int requestId = 0;   // (the render whose tempo map placed it)
+        juce::int64 anchor = 0; bool locked = false, stored = false;   // placed by the DAW's samples: from which anchor
+    };
     static constexpr int tapeHeadCount = 2048;
     static constexpr int tapeFrames = 1 << 21;   // ~43 s at 48 kHz
     std::array<TapeHead, tapeHeadCount> tapeHeads;
@@ -401,13 +435,15 @@ private:
     juce::AbstractFifo tapeAudioFifo { tapeFrames };
     juce::AudioBuffer<float> tapeAudio;          // allocated when FOLLOW MIX is first switched on
     std::atomic<bool> followMixOn { false }, tapeLost { false };
-    void recordTape (const juce::AudioBuffer<float>&, const km::RenderResult&, double ppq) noexcept;   // audio thread
+    void recordTape (const juce::AudioBuffer<float>&, const km::RenderResult&, double ppq,
+                     bool locked, juce::int64 lockedFirst) noexcept;   // audio thread
     void takeInMix();                            // timer
     struct BarTake
     {
         juce::int64 start = 0, end = 0, from = -1, to = -1;   // the bar, and the part of it heard
         juce::AudioBuffer<float> audio;
         double diff = 0.0, ref = 0.0, heard = 0.0;             // energies: heard - song, song, heard
+        juce::int64 anchor = 0; bool locked = false, stored = false;   // (see TapeHead)
     };
     std::map<int, BarTake> takes;
     struct MixPatch { juce::int64 start = 0, end = 0; juce::AudioBuffer<float> audio; };
@@ -487,6 +523,7 @@ private:
     juce::uint64 alignLineageSeen = 0;
     juce::int64 warmUntil = -1;                  // the DAW started / jumped mid-song: tails are still building up
     km::WobbleLearner wobble;                    // how much this mix moves between plays on its own (saved)
+    bool wobbleLocked = false;                   // ...learned only from bars heard locked to the DAW's samples (saved)
     int mixLogLines = 0;                         // (the log gets the first few hundred comparisons)
     // what FOLLOW MIX made of one play (start to stop), written to the log when it stops
     struct PassReport
@@ -498,7 +535,8 @@ private:
     bool passPlaying = false;
     void logPassReport();
     void evaluateTake (BarTake&);
-    void judgeTake (const BarTake&, bool waveChanged);
+    void judgeTake (const BarTake&, bool waveChanged, bool displaced = false);
+    void voteForAnchor (const BarTake&, bool exact);   // heard in line: the anchor it was placed by is right
     void applyMixPatches();
 
     std::vector<EditState> undoStack, redoStack;

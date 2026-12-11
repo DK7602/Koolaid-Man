@@ -865,11 +865,12 @@ TempoChangeRefiner::Change TempoChangeRefiner::next (double ppq, double bpm, dou
     return out;
 }
 
-void TempoLearner::start (double ppq, double bpm)
+void TempoLearner::start (double ppq, double bpm, bool sameFromStart)
 {
     pass = {};
     pass.from = pass.to = ppq;
     pass.startBpm = bpm;
+    pass.sameFromStart = sameFromStart;
     pass.open = true;
     started = changed = true;
 }
@@ -942,7 +943,7 @@ bool mergeTempoPass (double& bpm, std::vector<TempoChange>& changes, const Tempo
 {
     if (! (p.startBpm > 0.0) || ! std::isfinite (p.from) || ! std::isfinite (p.to) || p.to < p.from) return false;
     if (p.to <= 0.0 || (clipBeats > 0.0 && p.from >= clipBeats)) return false;   // didn't touch the clip
-    const double from = juce::jmax (0.0, p.from), to = p.to;
+    const double from = p.sameFromStart ? 0.0 : juce::jmax (0.0, p.from), to = p.to;
     const double oldBpm = bpm;
     const auto oldChanges = changes;
 
@@ -951,11 +952,10 @@ bool mergeTempoPass (double& bpm, std::vector<TempoChange>& changes, const Tempo
     for (const auto& c : p.changes)
         if (c.beat > from && c.beat < to + 1.0e-9) inside.push_back (c);
 
-    if (changes.empty() && inside.empty())
-    {
-        bpm = heardAtFrom;   // one tempo for the whole song
-    }
-    else
+    // Heard from the song's start: the tempo from there. Heard from further in at another tempo
+    // than the map has there, it's that tempo from where it was heard on, not all through the song:
+    // a song with a tempo change Koolaid Man hasn't heard yet (or lost) would otherwise flip from
+    // one tempo to the other with each play. Playing across the change puts it where it is.
     {
         std::vector<TempoChange> out;
         for (const auto& c : changes)
@@ -971,16 +971,28 @@ bool mergeTempoPass (double& bpm, std::vector<TempoChange>& changes, const Tempo
     return bpm != oldBpm || changes != oldChanges;
 }
 
-bool mergeTempoPoint (double& bpm, std::vector<TempoChange>& changes, double beat, double hostBpm)
+bool mergeTempoPoint (double& bpm, std::vector<TempoChange>& changes, double beat, double hostBpm, bool sameFromStart)
 {
     if (! (hostBpm >= 20.0 && hostBpm <= 400.0) || ! std::isfinite (beat)) return false;
+    if (sameFromStart)
+    {
+        // (one tempo from the DAW's start up to here: as if it had played from there)
+        TempoPass p;
+        p.from = 0.0;
+        p.to = juce::jmax (1.0e-6, beat);
+        p.startBpm = hostBpm;
+        p.sameFromStart = true;
+        return mergeTempoPass (bpm, changes, p, 0.0);
+    }
+    if (beat < 0.0) return false;
     if (changes.empty())
     {
         if (std::abs (bpm - hostBpm) < 1.0e-9) return false;
-        bpm = hostBpm;
+        // (the DAW stopped at its start: the song's tempo. Further in: from there on, as above)
+        if (beat < 0.5) { bpm = hostBpm; return true; }
+        changes.push_back ({ beat, hostBpm });
         return true;
     }
-    if (beat < 0.0) return false;
     // right on a change the DAW may report either side of it: leave it
     for (const auto& c : changes)
         if (std::abs (c.beat - beat) < 0.1) return false;
