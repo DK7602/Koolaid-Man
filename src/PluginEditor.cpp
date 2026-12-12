@@ -628,6 +628,12 @@ void KoolaidEditor::timerCallback()
             shownOutOfLine = fs.outOfLineSerial;
             askToLineUp();
         }
+        if (shownBaked < 0) shownBaked = fs.bakedSerial;   // (told before this window opened)
+        if (fs.bakedSerial != shownBaked)
+        {
+            shownBaked = fs.bakedSerial;
+            waveform.showMessage ("THIS SONG FILE ALREADY HAD THE DROPS IN IT - THOSE BARS ARE BEING SWAPPED FOR YOUR MIX AS YOU PLAY. PLAY THE SONG THROUGH ONCE", 12000);
+        }
         if (fs.tempoSlipSerial != shownTempoSlip)
         {
             shownTempoSlip = fs.tempoSlipSerial;

@@ -1332,6 +1332,19 @@ void KoolaidProcessor::judgeTake (const BarTake& t, bool waveChanged, bool displ
     const double sr = music->sampleRate;
     bool changed = waveChanged, held = false;
     juce::String agreeNote;
+    // on a transition's bars (more than a sample of rounding at a bar line)
+    auto rangeOf = [&] (const Transition& tr)
+    {
+        return std::pair<juce::int64, juce::int64> { (juce::int64) std::llround (model.beatToSample (tr.zoneStart, sr)),
+                                                     (juce::int64) std::llround (model.beatToSample (juce::jmax (tr.endBeats(), tr.zoneEnd + 1.0), sr)) };
+    };
+    bool onTransition = false;
+    for (const auto& tr : getTransitions())
+    {
+        const auto [a, b] = rangeOf (tr);
+        onTransition = onTransition || juce::jmin (t.to, b) - juce::jmax (t.from, a) >= (juce::int64) (0.05 * sr);
+    }
+    const bool firstSinceLoad = fresh.on && km::spanOverlap (fresh.heard, t.from, t.to) < n / 2;
     if (waveChanged)
     {
         const int off = (int) (t.from - t.start), from = (int) t.from;
@@ -1377,6 +1390,8 @@ void KoolaidProcessor::judgeTake (const BarTake& t, bool waveChanged, bool displ
             const double big = excess (bc, loose);
             if (big >= 6.0)
                 agreeNote = "; " + juce::String (big, 1) + " times what plays differ by: taken in at once";
+            else if (firstSinceLoad && onTransition)
+                agreeNote = "; a transition's bar, heard for the first time since the song file was loaded: taken in at once";
             else
             {
                 bool agrees = false;
@@ -1454,13 +1469,13 @@ void KoolaidProcessor::judgeTake (const BarTake& t, bool waveChanged, bool displ
     else if (! waveChanged)
         ++pass.same;
     if (! held) unconfirmed.erase (t.start);   // (heard the same, or taken in)
+    if (firstSinceLoad) noteFreshTake (t, onTransition, changed || held);
 
     // the transitions on these bars
     const auto shown = currentResult != nullptr ? currentResult->source : nullptr;
     for (const auto& tr : getTransitions())
     {
-        const auto a = (juce::int64) std::llround (model.beatToSample (tr.zoneStart, sr));
-        const auto b = (juce::int64) std::llround (model.beatToSample (juce::jmax (tr.endBeats(), tr.zoneEnd + 1.0), sr));
+        const auto [a, b] = rangeOf (tr);
         if (juce::jmin (t.to, b) - juce::jmax (t.from, a) < (juce::int64) (0.05 * sr)) continue;   // (not just a sample of rounding at a bar line)
         auto& list = followStatus.replay;
         const bool listed = std::find (list.begin(), list.end(), tr.id) != list.end();
@@ -1501,6 +1516,7 @@ void KoolaidProcessor::judgeTake (const BarTake& t, bool waveChanged, bool displ
 void KoolaidProcessor::logPassReport()
 {
     if (! pass.any()) return;
+    checkFreshDone();
     const auto music = model.music;
     juce::String s = "#" + juce::String (instanceId) + " FOLLOW MIX, this play: "
                    + juce::String (pass.same + pass.wobble + pass.changed + pass.held + pass.shifted) + " bar takes checked: "
@@ -2226,6 +2242,45 @@ void KoolaidProcessor::applyMixPatches()
     modelChanged (false);   // (the edit state is unchanged: no undo step)
 }
 
+void KoolaidProcessor::noteFreshTake (const BarTake& t, bool onTransition, bool changed)
+{
+    km::addSpan (fresh.heard, t.from, t.to);
+    if (onTransition) { ++fresh.zoneHeard; if (changed) ++fresh.zoneChanged; }
+    else              { ++fresh.otherHeard; if (changed) ++fresh.otherChanged; }
+    if (fresh.told) return;
+    // mostly the transitions' bars changed (at least two, half of those heard, and three times as
+    // often as the rest, of which enough were heard to tell)
+    const double zoneRate = fresh.zoneHeard > 0 ? (double) fresh.zoneChanged / fresh.zoneHeard : 0.0;
+    const double otherRate = fresh.otherHeard > 0 ? (double) fresh.otherChanged / fresh.otherHeard : 0.0;
+    if (fresh.zoneChanged >= 2 && zoneRate >= 0.5 && fresh.otherHeard >= 4 && zoneRate >= 3.0 * otherRate)
+    {
+        fresh.told = true;
+        ++followStatus.bakedSerial;
+        km::diag::write ("#" + juce::String (instanceId) + " FOLLOW MIX: the song file just loaded looks like it has Koolaid Man's transitions in it (exported with it on?): "
+                         + juce::String (fresh.zoneChanged) + " of " + juce::String (fresh.zoneHeard) + " bar takes on transitions changed, "
+                         + juce::String (fresh.otherChanged) + " of " + juce::String (fresh.otherHeard)
+                         + " elsewhere. The transitions' bars are taken in from the mix as it plays");
+    }
+}
+
+void KoolaidProcessor::checkFreshDone()
+{
+    if (! fresh.on) return;
+    const auto music = model.music;
+    if (music == nullptr) { fresh = {}; return; }
+    const double sr = music->sampleRate;
+    for (const auto& tr : getTransitions())
+    {
+        const auto a = (juce::int64) std::llround (model.beatToSample (tr.zoneStart, sr));
+        const auto b = (juce::int64) std::llround (model.beatToSample (juce::jmax (tr.endBeats(), tr.zoneEnd + 1.0), sr));
+        if (b > a && km::spanOverlap (fresh.heard, a, b) < (juce::int64) (0.9 * (double) (b - a))) return;
+    }
+    km::diag::write ("#" + juce::String (instanceId) + " FOLLOW MIX: every transition has been heard since the song file was loaded ("
+                     + juce::String (fresh.zoneChanged) + " of " + juce::String (fresh.zoneHeard) + " bar takes on them changed, "
+                     + juce::String (fresh.otherChanged) + " of " + juce::String (fresh.otherHeard) + " elsewhere)");
+    fresh = {};
+}
+
 void KoolaidProcessor::forgetUnconfirmed (juce::int64 from, juce::int64 to)
 {
     for (auto it = unconfirmed.begin(); it != unconfirmed.end();)
@@ -2654,6 +2709,8 @@ bool KoolaidProcessor::loadAudioFile (const juce::File& file, int slot, juce::St
         model.music = makeClip (musicSource);
         musicReplaced (sameSong);
         playhead.store (0);
+        fresh = {};
+        fresh.on = true;   // (see FreshFile)
     }
     modelChanged (false);
     return true;
@@ -2662,7 +2719,7 @@ bool KoolaidProcessor::loadAudioFile (const juce::File& file, int slot, juce::St
 void KoolaidProcessor::clearSlot (int slot)
 {
     if (slot == 1) { drumSource = nullptr; model.drums = nullptr; }
-    else           { musicSource = nullptr; model.music = nullptr; playing.store (false); }
+    else           { musicSource = nullptr; model.music = nullptr; playing.store (false); fresh = {}; }
     modelChanged (false);
 }
 
@@ -2913,6 +2970,12 @@ void KoolaidProcessor::getStateInformation (juce::MemoryBlock& destData)
     }
     t.setProperty ("mixWobble", wobble.toText(), nullptr);
     t.setProperty ("mixWobbleLocked", wobbleLocked, nullptr);
+    if (fresh.on)   // (a song file loaded, not every transition heard yet: see FreshFile)
+    {
+        t.setProperty ("freshHeard", km::spansToText (fresh.heard), nullptr);
+        t.setProperty ("freshCounts", juce::String (fresh.zoneHeard) + ":" + juce::String (fresh.zoneChanged) + ":" + juce::String (fresh.otherHeard)
+                                      + ":" + juce::String (fresh.otherChanged) + ":" + juce::String ((int) fresh.told), nullptr);
+    }
     {
         juce::StringArray fx;   // "reported:fixed:bpm" per tempo change put right from the audio
         for (const auto& f : tempoFixes)
@@ -3109,6 +3172,19 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
     publishAnchor();
     wobble.fromText (t.getProperty ("mixWobble").toString());
     wobbleLocked = t.getProperty ("mixWobbleLocked", false);
+    fresh = {};
+    if (t.hasProperty ("freshCounts"))
+    {
+        fresh.on = true;
+        fresh.heard = km::spansFromText (t.getProperty ("freshHeard").toString());
+        const auto c = juce::StringArray::fromTokens (t.getProperty ("freshCounts").toString(), ":", "");
+        if (c.size() >= 5)
+        {
+            fresh.zoneHeard = c[0].getIntValue(); fresh.zoneChanged = c[1].getIntValue();
+            fresh.otherHeard = c[2].getIntValue(); fresh.otherChanged = c[3].getIntValue();
+            fresh.told = c[4].getIntValue() != 0;
+        }
+    }
     tempoFixes.clear();
     for (const auto& item : juce::StringArray::fromTokens (t.getProperty ("tempoFixes").toString(), ";", ""))
     {

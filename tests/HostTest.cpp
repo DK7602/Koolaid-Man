@@ -890,6 +890,78 @@ public:
             q.releaseResources();
         }
 
+        // ---- FOLLOW MIX: a song file exported with Koolaid Man on (its transitions in it): the
+        //      first play takes the transitions' bars in at once, and says so
+        {
+            KoolaidProcessor q;
+            q.setRateAndBufferSizeDetails (sr, 512);
+            q.prepareToPlay (sr, 512);
+            juce::String er;
+            q.loadAudioFile (wav, 0, er);
+            juce::AudioBuffer<float> plain;
+            plain.makeCopyOf (q.getModel().music->audio);
+            const double spbF = sr * 60.0 / bpm;
+            const int total = plain.getNumSamples();
+            juce::AudioBuffer<float> baked;
+            baked.makeCopyOf (plain);
+            for (int i = (int) (20.0 * spbF); i < juce::jmin (total, (int) (28.0 * spbF)); ++i)
+                for (int ch = 0; ch < 2; ++ch) baked.setSample (ch, i, baked.getSample (ch, i) * 0.7f);   // (a transition, 3 dB down)
+            const auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("koolaid-test-baked", ".wav");
+            {
+                juce::WavAudioFormat wf;
+                std::unique_ptr<juce::OutputStream> os = f.createOutputStream();
+                auto opts = juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (32);
+                if (auto wr = wf.createWriterFor (os, opts)) wr->writeFromAudioSampleBuffer (baked, 0, total);
+            }
+            q.loadAudioFile (f, 0, er);
+            q.getModel().bpm = bpm;
+            q.getModel().tempoSync = false;
+            q.getModel().zoneStart = 20.0;   // the transition the file has in it: bars 6-7
+            q.getModel().zoneEnd = 28.0;
+            q.modelChanged (false);
+            waitForRender (q);
+            q.setFollowMix (true);
+            FakePlayHead fph;
+            q.setPlayHead (&fph);
+            const double clipPpq = (q.getModel().clipStartBar - q.getModel().firstBar) * 4.0;
+            juce::MidiBuffer mb;
+            auto play = [&]
+            {
+                juce::AudioBuffer<float> b (2, 512);
+                for (int pos = 0; pos + 512 <= total; pos += 512)
+                {
+                    fph.set (clipPpq + pos / spbF, true, bpm);
+                    for (int ch = 0; ch < 2; ++ch) b.copyFrom (ch, 0, plain, ch, pos, 512);
+                    q.processBlock (b, mb);
+                    if ((pos / 512) % 40 == 0) pump (5);
+                }
+                fph.set (clipPpq + total / spbF, false, bpm);
+                q.processBlock (b, mb);
+                pump (300);
+                waitForRender (q);
+            };
+            const auto loaded = q.getModel().music;
+            play();   // the mix as Cubase plays it: no transition in it
+            const auto& fs = q.getFollowStatus();
+            const int at = (int) (21.0 * spbF) + 100;
+            check (q.getModel().music != loaded && std::abs (q.getModel().music->audio.getSample (0, at) - plain.getSample (0, at)) < 1.0e-4f
+                       && fs.replay.size() == 1 && fs.bakedSerial == 1,
+                   "FOLLOW MIX: a song file with the transition in it: its bars taken in on the first play, and you're told ("
+                       + juce::String (fs.bakedSerial) + " message, " + fs.lastUpdate + ")");
+            const auto fixed = q.getModel().music;
+            play();
+            check (q.getModel().music == fixed && fs.replay.empty() && fs.bakedSerial == 1,
+                   "...played once more: green, nothing more taken in, told only once");
+            // after that it's back to two plays for a small change
+            for (int i = (int) (20.0 * spbF); i < juce::jmin (total, (int) (28.0 * spbF)); ++i)
+                for (int ch = 0; ch < 2; ++ch) plain.setSample (ch, i, plain.getSample (ch, i) * 0.7f);
+            play();
+            check (q.getModel().music == fixed && fs.replay.empty(), "...and a small change after that waits for a second play again");
+            q.setPlayHead (nullptr);
+            q.releaseResources();
+            f.deleteFile();
+        }
+
         // ---- FOLLOW MIX: a song that's out of line with the project is found, not copied in a bar off
         {
             const double bpmA = 120.0, spbA = sr * 60.0 / bpmA;

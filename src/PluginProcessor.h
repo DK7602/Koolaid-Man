@@ -219,6 +219,9 @@ public:
         /** The DAW's position doesn't move the way Koolaid Man's tempo says it should (its tempo
             here isn't the DAW's): the transitions there are left out until it is. */
         int tempoSlipSerial = 0;           // counts each time it's found
+        /** The song file just loaded looks like it has Koolaid Man's transitions in it (exported
+            with Koolaid Man on): those bars are being taken in from the mix as it plays. */
+        int bakedSerial = 0;               // counts each time it's found
         double slipOurBpm = 0.0, slipDawBpm = 0.0;
         juce::String slipBar;              // where (e.g. "137.4")
     };
@@ -470,6 +473,18 @@ private:
     struct Unconfirmed { juce::int64 from = 0, to = 0; juce::AudioBuffer<float> audio; juce::uint64 lineage = 0; };
     std::map<juce::int64, Unconfirmed> unconfirmed;
     void forgetUnconfirmed (juce::int64 from, juce::int64 to);   // the ones overlapping this
+    // A song file was just loaded: the first time each transition's bars are heard, a change there
+    // is taken in at once (no second play). A file exported with Koolaid Man on has the
+    // transitions in it, and the mix coming in doesn't: it's mostly those bars that changed, and
+    // you're told. Saved with the project until every transition has been heard.
+    struct FreshFile
+    {
+        bool on = false, told = false;
+        km::Spans heard;                         // (song samples heard since it was loaded)
+        int zoneHeard = 0, zoneChanged = 0, otherHeard = 0, otherChanged = 0;   // bar takes
+    } fresh;
+    void noteFreshTake (const BarTake&, bool onTransition, bool changed);
+    void checkFreshDone();
     juce::AudioBuffer<float> tapeScratch;
     juce::int64 tapeNext = -1;                   // where the next block should start (to spot jumps)
     juce::uint32 lastPatchMs = 0;
