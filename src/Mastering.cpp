@@ -5,43 +5,39 @@
 namespace km
 {
 
-namespace
+std::vector<float> truePeakEnvelope (const juce::AudioBuffer<float>& b, int start, int n)
 {
-    /** Per base-rate sample: the largest |x| among the 4x oversampled points and channels. */
-    std::vector<float> truePeakEnvelope (const juce::AudioBuffer<float>& b, int start, int n)
+    const int numCh = b.getNumChannels();
+    juce::dsp::Oversampling<float> os ((size_t) numCh, 2, juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true);
+    const int block = 1024;
+    os.initProcessing ((size_t) block);
+    const int lat = (int) std::lround (os.getLatencyInSamples());
+
+    juce::AudioBuffer<float> in (numCh, n + lat);
+    in.clear();
+    for (int ch = 0; ch < numCh; ++ch)
+        in.copyFrom (ch, 0, b, ch, start, n);
+
+    std::vector<float> env ((size_t) n, 0.0f);
+    for (int s0 = 0; s0 < n + lat; s0 += block)
     {
-        const int numCh = b.getNumChannels();
-        juce::dsp::Oversampling<float> os ((size_t) numCh, 2, juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true);
-        const int block = 1024;
-        os.initProcessing ((size_t) block);
-        const int lat = (int) std::lround (os.getLatencyInSamples());
-
-        juce::AudioBuffer<float> in (numCh, n + lat);
-        in.clear();
+        const int len = juce::jmin (block, n + lat - s0);
+        juce::dsp::AudioBlock<float> blk (in.getArrayOfWritePointers(), (size_t) numCh, (size_t) s0, (size_t) len);
+        auto up = os.processSamplesUp (blk);
         for (int ch = 0; ch < numCh; ++ch)
-            in.copyFrom (ch, 0, b, ch, start, n);
-
-        std::vector<float> env ((size_t) n, 0.0f);
-        for (int s0 = 0; s0 < n + lat; s0 += block)
         {
-            const int len = juce::jmin (block, n + lat - s0);
-            juce::dsp::AudioBlock<float> blk (in.getArrayOfWritePointers(), (size_t) numCh, (size_t) s0, (size_t) len);
-            auto up = os.processSamplesUp (blk);
-            for (int ch = 0; ch < numCh; ++ch)
+            const float* d = up.getChannelPointer ((size_t) ch);
+            for (int i = 0; i < len; ++i)
             {
-                const float* d = up.getChannelPointer ((size_t) ch);
-                for (int i = 0; i < len; ++i)
-                {
-                    const int dst = s0 + i - lat;
-                    if (dst < 0 || dst >= n) continue;
-                    float m = std::abs (b.getSample (ch, start + dst));
-                    for (int k = 0; k < 4; ++k) m = juce::jmax (m, std::abs (d[i * 4 + k]));
-                    env[(size_t) dst] = juce::jmax (env[(size_t) dst], m);
-                }
+                const int dst = s0 + i - lat;
+                if (dst < 0 || dst >= n) continue;
+                float m = std::abs (b.getSample (ch, start + dst));
+                for (int k = 0; k < 4; ++k) m = juce::jmax (m, std::abs (d[i * 4 + k]));
+                env[(size_t) dst] = juce::jmax (env[(size_t) dst], m);
             }
         }
-        return env;
     }
+    return env;
 }
 
 float measureTruePeak (const juce::AudioBuffer<float>& b, int start, int n, double)

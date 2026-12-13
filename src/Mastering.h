@@ -5,6 +5,9 @@
 namespace km
 {
 
+/** Per sample of a section: the largest |x| among the 4x oversampled points and channels. */
+std::vector<float> truePeakEnvelope (const juce::AudioBuffer<float>&, int start, int numSamples);
+
 /** Highest inter-sample (true) peak of a section, measured 4x oversampled (linear gain). */
 float measureTruePeak (const juce::AudioBuffer<float>&, int start, int numSamples, double sampleRate);
 

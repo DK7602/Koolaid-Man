@@ -5,6 +5,7 @@
 #include "KeyDetector.h"
 #include "SectionDetector.h"
 #include "DiagLog.h"
+#include <deque>
 
 namespace km
 {
@@ -476,38 +477,108 @@ namespace
                 }
             if (postLen > 0 && anyUnder)
             {
-                // Hits set to sit under the song (Move::keepSong): what would go over turns the hit
-                // down, not the song with it (the first line of a verse ducked under it). Only the
-                // hit moves, so it's turned down by more than the limiter asks for, a few times
-                // over, until what's left fits.
-                juce::AudioBuffer<float> base (2, tpLen), trial (2, tpLen);
+                // Hits set to sit under the song (Move::keepSong): the song keeps its volume where the
+                // vocal is. A loud mix has little room left at the top, so the song dips by 1 dB at most
+                // while the hits ring (not heard as the vocal getting quieter, and it nearly doubles the
+                // room), and the hits take whatever room is left. (Making room in the song's low end
+                // instead took more of its bass away than it gave the hits.)
+                const int L = tpLen;
+                juce::AudioBuffer<float> songPart (2, L), fixedPart (2, L), trial (2, L);
                 for (int ch = 0; ch < 2; ++ch)
-                    base.copyFrom (ch, 0, seg.mix, ch, n, tpLen);
-                const auto baseGain = truePeakGain (base, 0, tpLen, sr, ceiling, &before, 0);   // (over without it: not its doing)
-                std::vector<float> hit ((size_t) postLen, 1.0f);
-                for (int pass = 0; pass < 12; ++pass)
                 {
-                    trial.makeCopyOf (base);
+                    songPart.copyFrom (ch, 0, seg.music, ch, n, L);
+                    fixedPart.copyFrom (ch, 0, seg.mix, ch, n, L);       // the song + the hits that don't sit under it
+                    fixedPart.addFrom (ch, 0, songPart, ch, 0, L, -1.0f);  // ...less the song: those hits alone
+                }
+                std::vector<float> songGain ((size_t) L, 1.0f), hit ((size_t) postLen, 1.0f);
+                auto build = [&]
+                {
                     for (int ch = 0; ch < 2; ++ch)
-                        for (int i = 0; i < postLen; ++i)
-                            trial.addSample (ch, i, under.getSample (ch, i) * hit[(size_t) i]);
-                    const auto g = truePeakGain (trial, 0, tpLen, sr, ceiling, &before, 0);
-                    if (g.empty()) break;
-                    bool moved = false;
-                    for (int i = 0; i < postLen; ++i)
                     {
-                        const float own = baseGain.empty() ? 1.0f : baseGain[(size_t) i];
-                        const float r = juce::jmin (1.0f, g[(size_t) i] / juce::jmax (1.0e-6f, own));
-                        if (r < 0.9999f) { hit[(size_t) i] *= r * r * r * r; moved = true; }
+                        auto* t = trial.getWritePointer (ch);
+                        for (int i = 0; i < L; ++i)
+                            t[i] = songGain[(size_t) i] * songPart.getSample (ch, i) + fixedPart.getSample (ch, i)
+                                 + (i < postLen ? hit[(size_t) i] * under.getSample (ch, i) : 0.0f);
                     }
-                    if (! moved) break;
+                };
+                // a gain that may only go as high as v asks, held through the lookahead, eased back up
+                // over 'release' seconds and smoothed over the lookahead (so it's still under every
+                // need); 'startAt' is the gain just before the drop, eased from
+                auto ease = [sr] (std::vector<float>& v, int count, double lookSeconds, double release, float startAt)
+                {
+                    if (count <= 0) return;
+                    const int look = juce::jmax (1, (int) std::lround (lookSeconds * sr));
+                    std::vector<float> held ((size_t) count);
+                    std::deque<int> dq;
+                    for (int i = count - 1; i >= 0; --i)   // (the least within the lookahead)
+                    {
+                        while (! dq.empty() && v[(size_t) dq.back()] >= v[(size_t) i]) dq.pop_back();
+                        dq.push_back (i);
+                        while (dq.front() > i + look - 1) dq.pop_front();
+                        held[(size_t) i] = v[(size_t) dq.front()];
+                    }
+                    const float rel = 1.0f - std::exp (-1.0f / (float) (release * sr));
+                    float prev = held[0];
+                    for (int i = 0; i < count; ++i)
+                    {
+                        prev = juce::jmin (held[(size_t) i], prev + (1.0f - prev) * rel);
+                        held[(size_t) i] = prev;
+                    }
+                    double acc = (double) startAt * look;
+                    std::vector<float> win ((size_t) look, startAt);
+                    for (int i = 0; i < count; ++i)
+                    {
+                        acc += held[(size_t) i] - win[(size_t) (i % look)];
+                        win[(size_t) (i % look)] = held[(size_t) i];
+                        v[(size_t) i] = (float) juce::jlimit (0.0, 1.0, acc / look);
+                    }
+                };
+                // how loud the mix may get: -1 dBTP, or what the song already had there, or what it has
+                // now without the hits (over then: not their doing)
+                std::vector<float> allowed ((size_t) L);
+                {
+                    std::fill (hit.begin(), hit.end(), 0.0f);
+                    build();
+                    const auto own = truePeakEnvelope (trial, 0, L);
+                    const auto ref = truePeakEnvelope (before, 0, L);
+                    for (int i = 0; i < L; ++i)
+                        allowed[(size_t) i] = juce::jmax (ceiling * 0.99f, ref[(size_t) i], own[(size_t) i]);
+                }
+                // 1) the song dips by 1 dB while the hits need the room (in over 5 ms, back over 150 ms)
+                {
+                    std::fill (hit.begin(), hit.end(), 1.0f);
+                    build();
+                    const auto env = truePeakEnvelope (trial, 0, L);
+                    const float dip = juce::Decibels::decibelsToGain (-1.0f);
+                    for (int i = 0; i < L; ++i)
+                        songGain[(size_t) i] = i < postLen && env[(size_t) i] > allowed[(size_t) i] ? dip : 1.0f;
+                    ease (songGain, L, 0.005, 0.15, 1.0f);
+                }
+                // 2) the hits take the room that's left: for each moment, the most of them that fits
+                // (found by halving), then eased like a limiter (1.5 ms ahead, 40 ms back). (Scaling them
+                // by how far the mix went over overshot: a hit five times too loud ended up hundreds of
+                // times quieter, which left nothing of it.)
+                {
+                    std::vector<float> lo ((size_t) postLen, 0.0f), hi ((size_t) postLen, 1.0f);
+                    for (int it = 0; it < 10; ++it)
+                    {
+                        for (int i = 0; i < postLen; ++i) hit[(size_t) i] = 0.5f * (lo[(size_t) i] + hi[(size_t) i]);
+                        build();
+                        const auto env = truePeakEnvelope (trial, 0, L);
+                        for (int i = 0; i < postLen; ++i)
+                            (env[(size_t) i] > allowed[(size_t) i] ? hi : lo)[(size_t) i] = hit[(size_t) i];
+                    }
+                    hit = lo;
+                    ease (hit, postLen, 0.0015, 0.04, lo.empty() ? 1.0f : lo[0]);
                 }
                 for (int ch = 0; ch < 2; ++ch)
-                    for (int i = 0; i < postLen; ++i)
+                    for (int i = 0; i < L; ++i)
                     {
-                        const float v = under.getSample (ch, i) * hit[(size_t) i];
-                        seg.mix.addSample (ch, n + i, v);
-                        seg.fx.addSample (ch, n + i, v);
+                        const float song = songGain[(size_t) i] * songPart.getSample (ch, i);
+                        const float h = i < postLen ? hit[(size_t) i] * under.getSample (ch, i) : 0.0f;
+                        seg.music.setSample (ch, n + i, song);
+                        seg.fx.addSample (ch, n + i, h);
+                        seg.mix.setSample (ch, n + i, song + fixedPart.getSample (ch, i) + h);
                     }
             }
             const auto gain = truePeakGain (seg.mix, n, tpLen, sr, ceiling, &before, 0);

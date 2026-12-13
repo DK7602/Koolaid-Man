@@ -2653,16 +2653,22 @@ int main (int argc, char** argv)
         failures += fails;
     }
 
-    // ---- an Impact and a Sub Boom on a loud song: the hits are turned down to fit, never the song
-    //      under them (the first line of a verse ducked under the hit)
+    // ---- an Impact and a Sub Boom on a loud song, set to sit under it: the song dips 1 dB at most
+    //      (not the several dB that ducked the first line of a verse), and the hits stay
     {
         auto loud = std::make_shared<ClipData>();
         loud->audio.makeCopyOf (clip->audio);
         loud->sampleRate = sr;
         loud->name = "loud beat";
         const float pk = loud->audio.getMagnitude (0, loud->audio.getNumSamples());
-        loud->audio.applyGain (0.97f / juce::jmax (1.0e-6f, pk));   // (a hot master, just under 0 dBFS)
-        struct Out { double songDb, hits; float tpMix, tpSong; };
+        // (a hot master: squashed hard, just under 0 dBFS, with little room left anywhere)
+        for (int ch = 0; ch < loud->audio.getNumChannels(); ++ch)
+        {
+            auto* x = loud->audio.getWritePointer (ch);
+            for (int i = 0; i < loud->audio.getNumSamples(); ++i)
+                x[i] = 0.97f * std::tanh (3.0f * x[i] / juce::jmax (1.0e-6f, pk)) / std::tanh (3.0f);
+        }
+        struct Out { double songDb, songHiDb, hits; float tpMix, tpSong; };
         auto renderWith = [&] (bool keep)
         {
             DropModel m = model;
@@ -2675,29 +2681,43 @@ int main (int argc, char** argv)
             boom.keepSong = keep;
             m.moves = { imp, boom };
             auto r = renderDrop (m, analysis, 1);
-            const juce::int64 a = r->zoneEnd + 64, b = juce::jmin<juce::int64> (r->zoneEnd + (juce::int64) (4.0 * m.samplesPerBeat (sr)), loud->audio.getNumSamples());
-            double songOut = 0.0, songIn = 0.0, hits = 0.0;
-            for (juce::int64 p = a; p < b; ++p)
+            const juce::int64 a = r->zoneEnd + 64, b = juce::jmin<juce::int64> (r->zoneEnd + (juce::int64) (1.0 * m.samplesPerBeat (sr)), loud->audio.getNumSamples());
+            // the song above its low end (where a vocal is), and the hits
+            auto above = [&] (juce::AudioBuffer<float> x)
+            {
+                const auto lo = zeroPhaseLowpassed (x, sr, 300.0);
+                for (int ch = 0; ch < 2; ++ch) x.addFrom (ch, 0, lo, ch, 0, x.getNumSamples(), -1.0f);
+                return x;
+            };
+            juce::AudioBuffer<float> inSong (2, (int) (b - a));
+            for (int ch = 0; ch < 2; ++ch) inSong.copyFrom (ch, 0, loud->audio, ch, (int) a, (int) (b - a));
+            const auto outHi = above (r->copyOf (RenderResult::Layer::music, a, b)), inHi = above (inSong);
+            double songOut = 0.0, songIn = 0.0, hiOut = 0.0, hiIn = 0.0, hits = 0.0;
+            for (int i = 0; i < outHi.getNumSamples(); ++i)
                 for (int ch = 0; ch < 2; ++ch)
                 {
-                    const double o = r->sampleAt (RenderResult::Layer::music, ch, p), in = loud->audio.getSample (ch, (int) p);
+                    const double o = r->sampleAt (RenderResult::Layer::music, ch, a + i), in = inSong.getSample (ch, i);
                     songOut += o * o;
                     songIn += in * in;
-                    hits += std::abs (r->sampleAt (RenderResult::Layer::fx, ch, p));
+                    hiOut += (double) outHi.getSample (ch, i) * outHi.getSample (ch, i);
+                    hiIn += (double) inHi.getSample (ch, i) * inHi.getSample (ch, i);
+                    hits += std::abs (r->sampleAt (RenderResult::Layer::fx, ch, a + i));
                 }
             const auto mixAfter = r->copyOf (RenderResult::Layer::mix, a, b);
             juce::AudioBuffer<float> songAfter (2, (int) (b - a));
             for (int ch = 0; ch < 2; ++ch) songAfter.copyFrom (ch, 0, loud->audio, ch, (int) a, (int) (b - a));
-            return Out { 10.0 * std::log10 (songOut / juce::jmax (1.0e-12, songIn)), hits / (double) (b - a),
+            return Out { 10.0 * std::log10 (songOut / juce::jmax (1.0e-12, songIn)), 10.0 * std::log10 (hiOut / juce::jmax (1.0e-12, hiIn)), hits / (double) (b - a),
                          measureTruePeak (mixAfter, 0, mixAfter.getNumSamples(), sr), measureTruePeak (songAfter, 0, songAfter.getNumSamples(), sr) };
         };
         const auto usual = renderWith (false), keep = renderWith (true);
         const float allowed = juce::jmax (juce::Decibels::decibelsToGain (-1.0f), keep.tpSong) * 1.01f;
-        std::cout << "impact + sub boom on a loud song: the song under them " << juce::String (usual.songDb, 2) << " dB as usual, "
-                  << juce::String (keep.songDb, 2) << " dB with Keep the Song at Full Volume (hits " << juce::String (keep.hits, 4)
-                  << " average, true peak " << juce::String (juce::Decibels::gainToDecibels (keep.tpMix), 2) << " dB, the song's own "
-                  << juce::String (juce::Decibels::gainToDecibels (keep.tpSong), 2) << " dB)\n";
-        if (usual.songDb > -0.5 || keep.songDb < -0.1 || keep.hits < 1.0e-3 || keep.tpMix > allowed)
+        std::cout << "impact + sub boom on a loud song: the song under them " << juce::String (usual.songDb, 2) << " dB as usual (" << juce::String (usual.songHiDb, 2)
+                  << " dB above 300 Hz), " << juce::String (keep.songHiDb, 2) << " dB above 300 Hz with Keep the Song at Full Volume (" << juce::String (keep.songDb, 2)
+                  << " dB with its low end); hits " << juce::String (keep.hits, 4)
+                  << " average (" << juce::String (usual.hits, 4) << " as usual), true peak " << juce::String (juce::Decibels::gainToDecibels (keep.tpMix), 2)
+                  << " dB, the song's own " << juce::String (juce::Decibels::gainToDecibels (keep.tpSong), 2) << " dB\n";
+        // (the old fit, scaling the hits by how far the mix went over, left 13% of them here)
+        if (usual.songHiDb > -3.0 || keep.songDb < -1.1 || keep.songHiDb < -1.1 || keep.hits < 0.25 * usual.hits || keep.tpMix > allowed)
         {
             std::cout << "FAIL: Keep the Song at Full Volume under the hits after the drop\n";
             ++failures;
