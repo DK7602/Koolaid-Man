@@ -503,7 +503,7 @@ namespace
                 };
                 // a gain that may only go as high as v asks, held through the lookahead, eased back up
                 // over 'release' seconds and smoothed over the lookahead (so it's still under every
-                // need); 'startAt' is the gain just before the drop, eased from
+                // need once past the first lookahead); 'startAt' is the gain just before the drop, eased from
                 auto ease = [sr] (std::vector<float>& v, int count, double lookSeconds, double release, float startAt)
                 {
                     if (count <= 0) return;
@@ -569,7 +569,8 @@ namespace
                             (env[(size_t) i] > allowed[(size_t) i] ? hi : lo)[(size_t) i] = hit[(size_t) i];
                     }
                     hit = lo;
-                    ease (hit, postLen, 0.0015, 0.04, lo.empty() ? 1.0f : lo[0]);
+                    const float first = *std::min_element (lo.begin(), lo.begin() + juce::jmin (postLen, (int) std::lround (0.0015 * sr) + 1));
+                    ease (hit, postLen, 0.0015, 0.04, first);   // (from the least the first 1.5 ms allow: under from the start)
                 }
                 for (int ch = 0; ch < 2; ++ch)
                     for (int i = 0; i < L; ++i)
