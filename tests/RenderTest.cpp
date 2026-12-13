@@ -2653,9 +2653,10 @@ int main (int argc, char** argv)
         failures += fails;
     }
 
-    // ---- an Impact and a Sub Boom on a loud song with a vocal, set to sit under it: the song dips
-    //      about 1 dB (not the several dB that ducked the first line of a verse), the hits stay, and
-    //      their volume holds steady (following every peak of the song sounded like static)
+    // ---- an Impact and a Sub Boom on a loud song with a vocal, set to sit under the vocal: the music
+    //      ducks for them, the vocal's zone dips about 1 dB at most (not the several dB that ducked the
+    //      first line of a verse), the hits are there (fitting them in the room the song left lost them),
+    //      and their volume holds steady (following every peak of the song sounded like static)
     {
         auto loud = std::make_shared<ClipData>();
         loud->audio.makeCopyOf (clip->audio);
@@ -2675,14 +2676,10 @@ int main (int argc, char** argv)
             }
         }
         const float pk = loud->audio.getMagnitude (0, loud->audio.getNumSamples());
-        // (a hot master: squashed hard, just under 0 dBFS, with little room left anywhere)
-        for (int ch = 0; ch < loud->audio.getNumChannels(); ++ch)
-        {
-            auto* x = loud->audio.getWritePointer (ch);
-            for (int i = 0; i < loud->audio.getNumSamples(); ++i)
-                x[i] = 0.97f * std::tanh (3.0f * x[i] / juce::jmax (1.0e-6f, pk)) / std::tanh (3.0f);
-        }
-        struct Out { double songDb, songHiDb, hits, wobble; float tpMix, tpSong; };
+        // (a loud master: pushed 8 dB into a brick wall at -0.3 dBTP)
+        loud->audio.applyGain (juce::Decibels::decibelsToGain (8.0f) / juce::jmax (1.0e-6f, pk));
+        truePeakLimit (loud->audio, 0, loud->audio.getNumSamples(), sr, juce::Decibels::decibelsToGain (-0.3f));
+        struct Out { double songDb, zoneDb, restDb, hits, wobble; float tpMix, tpSong; };
         auto renderWith = [&] (bool keep)
         {
             DropModel m = model;
@@ -2696,27 +2693,43 @@ int main (int argc, char** argv)
             m.moves = { imp, boom };
             auto r = renderDrop (m, analysis, 1);
             const juce::int64 a = r->zoneEnd + 64, b = juce::jmin<juce::int64> (r->zoneEnd + (juce::int64) (1.0 * m.samplesPerBeat (sr)), loud->audio.getNumSamples());
-            // the song above its low end (where a vocal is), and the hits
-            auto above = [&] (juce::AudioBuffer<float> x)
+            // the vocal's zone (the middle of the stereo picture, 150 Hz to 7 kHz) and the rest of the song
+            auto zoneOf = [&] (const juce::AudioBuffer<float>& x)
             {
-                const auto lo = zeroPhaseLowpassed (x, sr, 300.0);
-                for (int ch = 0; ch < 2; ++ch) x.addFrom (ch, 0, lo, ch, 0, x.getNumSamples(), -1.0f);
-                return x;
+                juce::AudioBuffer<float> mid (1, x.getNumSamples()), z (2, x.getNumSamples());
+                mid.clear();
+                mid.addFrom (0, 0, x, 0, 0, x.getNumSamples(), 0.5f);
+                mid.addFrom (0, 0, x, 1, 0, x.getNumSamples(), 0.5f);
+                const auto below = zeroPhaseLowpassed (zeroPhaseLowpassed (mid, sr, 120.0), sr, 120.0), upTo = zeroPhaseLowpassed (mid, sr, 7000.0);
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    z.copyFrom (ch, 0, upTo, 0, 0, x.getNumSamples());
+                    z.addFrom (ch, 0, below, 0, 0, x.getNumSamples(), -1.0f);
+                }
+                return z;
+            };
+            auto energy = [] (const juce::AudioBuffer<float>& x, const juce::AudioBuffer<float>* less)
+            {
+                double e = 0.0;
+                for (int ch = 0; ch < 2; ++ch)
+                    for (int i = 0; i < x.getNumSamples(); ++i)
+                    {
+                        const double v = x.getSample (ch, i) - (less != nullptr ? less->getSample (ch, i) : 0.0f);
+                        e += v * v;
+                    }
+                return juce::jmax (1.0e-12, e);
             };
             juce::AudioBuffer<float> inSong (2, (int) (b - a));
             for (int ch = 0; ch < 2; ++ch) inSong.copyFrom (ch, 0, loud->audio, ch, (int) a, (int) (b - a));
-            const auto outHi = above (r->copyOf (RenderResult::Layer::music, a, b)), inHi = above (inSong);
-            double songOut = 0.0, songIn = 0.0, hiOut = 0.0, hiIn = 0.0, hits = 0.0;
-            for (int i = 0; i < outHi.getNumSamples(); ++i)
+            const auto outSong = r->copyOf (RenderResult::Layer::music, a, b);
+            const auto inZone = zoneOf (inSong), outZone = zoneOf (outSong);
+            double hits = 0.0;
+            for (int i = 0; i < outSong.getNumSamples(); ++i)
                 for (int ch = 0; ch < 2; ++ch)
-                {
-                    const double o = r->sampleAt (RenderResult::Layer::music, ch, a + i), in = inSong.getSample (ch, i);
-                    songOut += o * o;
-                    songIn += in * in;
-                    hiOut += (double) outHi.getSample (ch, i) * outHi.getSample (ch, i);
-                    hiIn += (double) inHi.getSample (ch, i) * inHi.getSample (ch, i);
                     hits += std::abs (r->sampleAt (RenderResult::Layer::fx, ch, a + i));
-                }
+            const double songDb = 10.0 * std::log10 (energy (outSong, nullptr) / energy (inSong, nullptr)),
+                         zoneDb = 10.0 * std::log10 (energy (outZone, nullptr) / energy (inZone, nullptr)),
+                         restDb = 10.0 * std::log10 (energy (outSong, &outZone) / energy (inSong, &inZone));
             const auto mixAfter = r->copyOf (RenderResult::Layer::mix, a, b);
             // how much the hits' level jumps from one 5 ms to the next (dB, on average)
             double wobble = 0.0;
@@ -2738,18 +2751,18 @@ int main (int argc, char** argv)
             }
             juce::AudioBuffer<float> songAfter (2, (int) (b - a));
             for (int ch = 0; ch < 2; ++ch) songAfter.copyFrom (ch, 0, loud->audio, ch, (int) a, (int) (b - a));
-            return Out { 10.0 * std::log10 (songOut / juce::jmax (1.0e-12, songIn)), 10.0 * std::log10 (hiOut / juce::jmax (1.0e-12, hiIn)), hits / (double) (b - a), wobble,
+            return Out { songDb, zoneDb, restDb, hits / (double) (b - a), wobble,
                          measureTruePeak (mixAfter, 0, mixAfter.getNumSamples(), sr), measureTruePeak (songAfter, 0, songAfter.getNumSamples(), sr) };
         };
         const auto usual = renderWith (false), keep = renderWith (true);
         const float allowed = juce::jmax (juce::Decibels::decibelsToGain (-1.0f), keep.tpSong) * 1.01f;
-        std::cout << "impact + sub boom on a loud song: the song under them " << juce::String (usual.songDb, 2) << " dB as usual (" << juce::String (usual.songHiDb, 2)
-                  << " dB above 300 Hz), " << juce::String (keep.songHiDb, 2) << " dB above 300 Hz with Keep the Song at Full Volume (" << juce::String (keep.songDb, 2)
-                  << " dB with its low end); hits " << juce::String (keep.hits, 4)
+        std::cout << "impact + sub boom on a loud song: the vocal's zone under them " << juce::String (usual.zoneDb, 2) << " dB as usual, "
+                  << juce::String (keep.zoneDb, 2) << " dB with Keep the Song at Full Volume (the rest of the song " << juce::String (keep.restDb, 2) << " dB, "
+                  << juce::String (usual.restDb, 2) << " as usual); hits " << juce::String (keep.hits, 4)
                   << " average (" << juce::String (usual.hits, 4) << " as usual), their level jumps " << juce::String (keep.wobble, 2) << " dB per 5 ms ("
                   << juce::String (usual.wobble, 2) << " as usual), true peak " << juce::String (juce::Decibels::gainToDecibels (keep.tpMix), 2)
                   << " dB, the song's own " << juce::String (juce::Decibels::gainToDecibels (keep.tpSong), 2) << " dB\n";
-        if (usual.songHiDb > -3.0 || keep.songDb < -1.6 || keep.songHiDb < -1.6 || keep.hits < 0.3 * usual.hits
+        if (usual.zoneDb > -3.0 || keep.zoneDb < -1.6 || keep.restDb > -4.0 || keep.hits < 0.4 * usual.hits
             || keep.wobble > usual.wobble + 0.5 || keep.tpMix > allowed)
         {
             std::cout << "FAIL: Keep the Song at Full Volume under the hits after the drop\n";
