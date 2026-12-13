@@ -2717,7 +2717,7 @@ int main (int argc, char** argv)
                   << " average (" << juce::String (usual.hits, 4) << " as usual), true peak " << juce::String (juce::Decibels::gainToDecibels (keep.tpMix), 2)
                   << " dB, the song's own " << juce::String (juce::Decibels::gainToDecibels (keep.tpSong), 2) << " dB\n";
         // (the old fit, scaling the hits by how far the mix went over, left 13% of them here)
-        if (usual.songHiDb > -3.0 || keep.songDb < -1.1 || keep.songHiDb < -1.1 || keep.hits < 0.25 * usual.hits || keep.tpMix > allowed)
+        if (usual.songHiDb > -3.0 || keep.songDb < -1.1 || keep.songHiDb < -1.1 || keep.hits < 0.4 * usual.hits || keep.tpMix > allowed)
         {
             std::cout << "FAIL: Keep the Song at Full Volume under the hits after the drop\n";
             ++failures;

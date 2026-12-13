@@ -555,7 +555,8 @@ namespace
                     ease (songGain, L, 0.005, 0.15, 1.0f);
                 }
                 // 2) the hits take the room that's left: for each moment, the most of them that fits
-                // (found by halving), then eased like a limiter (1.5 ms ahead, 40 ms back). (Scaling them
+                // (found by halving), then eased like a limiter (1.5 ms ahead, 20 ms back: quick enough to
+                // fill the moments between the song's peaks, without roughening a Sub Boom). (Scaling them
                 // by how far the mix went over overshot: a hit five times too loud ended up hundreds of
                 // times quieter, which left nothing of it.)
                 {
@@ -570,7 +571,7 @@ namespace
                     }
                     hit = lo;
                     const float first = *std::min_element (lo.begin(), lo.begin() + juce::jmin (postLen, (int) std::lround (0.0015 * sr) + 1));
-                    ease (hit, postLen, 0.0015, 0.04, first);   // (from the least the first 1.5 ms allow: under from the start)
+                    ease (hit, postLen, 0.0015, 0.02, first);   // (from the least the first 1.5 ms allow: under from the start)
                 }
                 for (int ch = 0; ch < 2; ++ch)
                     for (int i = 0; i < L; ++i)
