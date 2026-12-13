@@ -478,10 +478,10 @@ namespace
             if (postLen > 0 && anyUnder)
             {
                 // Hits set to sit under the song (Move::keepSong): the song keeps its volume where the
-                // vocal is. A loud mix has little room left at the top, so the song dips by 1 dB at most
-                // while the hits ring (not heard as the vocal getting quieter, and it nearly doubles the
-                // room), and the hits take whatever room is left. (Making room in the song's low end
-                // instead took more of its bass away than it gave the hits.)
+                // vocal is. A loud mix has little room left at the top, so the song dips by 1 dB while
+                // the hits ring (not heard as the vocal getting quieter, and it nearly doubles the room),
+                // and the hits take the room that's left at a steady level. (Making room in the song's
+                // low end instead took more of its bass away than it gave the hits.)
                 const int L = tpLen;
                 juce::AudioBuffer<float> songPart (2, L), fixedPart (2, L), trial (2, L);
                 for (int ch = 0; ch < 2; ++ch)
@@ -554,11 +554,12 @@ namespace
                         songGain[(size_t) i] = i < postLen && env[(size_t) i] > allowed[(size_t) i] ? dip : 1.0f;
                     ease (songGain, L, 0.005, 0.15, 1.0f);
                 }
-                // 2) the hits take the room that's left: for each moment, the most of them that fits
-                // (found by halving), then eased like a limiter (1.5 ms ahead, 20 ms back: quick enough to
-                // fill the moments between the song's peaks, without roughening a Sub Boom). (Scaling them
-                // by how far the mix went over overshot: a hit five times too loud ended up hundreds of
-                // times quieter, which left nothing of it.)
+                // 2) the hits take the room that's left, at a steady level. (Following the room moment by
+                // moment made their volume flicker with every peak of the song, which on a busy mix
+                // sounded like static.) The room each moment leaves (found by halving; scaling the hits
+                // by how far the mix went over overshot and left nothing of them), its least per
+                // millisecond averaged over 60 ms, and then as much of that as keeps what the final limit
+                // takes off the song under the hits (where it catches a peak) to 0.35 dB on average.
                 {
                     std::vector<float> lo ((size_t) postLen, 0.0f), hi ((size_t) postLen, 1.0f);
                     for (int it = 0; it < 10; ++it)
@@ -569,9 +570,68 @@ namespace
                         for (int i = 0; i < postLen; ++i)
                             (env[(size_t) i] > allowed[(size_t) i] ? hi : lo)[(size_t) i] = hit[(size_t) i];
                     }
-                    hit = lo;
-                    const float first = *std::min_element (lo.begin(), lo.begin() + juce::jmin (postLen, (int) std::lround (0.0015 * sr) + 1));
-                    ease (hit, postLen, 0.0015, 0.02, first);   // (from the least the first 1.5 ms allow: under from the start)
+                    const int B = juce::jmax (1, (int) std::lround (0.001 * sr)), nb = (postLen + B - 1) / B, K = 30;
+                    std::vector<double> least ((size_t) nb, 1.0), sum ((size_t) nb + 1, 0.0);
+                    for (int i = 0; i < postLen; ++i)
+                        least[(size_t) (i / B)] = juce::jmin (least[(size_t) (i / B)], (double) lo[(size_t) i]);
+                    for (int k = 0; k < nb; ++k) sum[(size_t) k + 1] = sum[(size_t) k] + least[(size_t) k];
+                    auto avgAt = [&] (int k)
+                    {
+                        const int a = juce::jmax (0, k - K), b = juce::jmin (nb, k + K + 1);
+                        return (sum[(size_t) b] - sum[(size_t) a]) / (b - a);
+                    };
+                    std::vector<float> steady ((size_t) postLen);
+                    for (int i = 0; i < postLen; ++i)
+                    {
+                        const double pos = (i + 0.5) / B - 0.5;
+                        const int k0 = juce::jlimit (0, nb - 1, (int) std::floor (pos)), k1 = juce::jmin (nb - 1, k0 + 1);
+                        const double f = juce::jlimit (0.0, 1.0, pos - k0);
+                        steady[(size_t) i] = (float) (avgAt (k0) * (1.0 - f) + avgAt (k1) * f);
+                    }
+                    // (where the hits really sound: their level, eased over 10 ms, above a tenth of its most)
+                    std::vector<char> sounding ((size_t) postLen, 0);
+                    {
+                        std::vector<float> e ((size_t) postLen);
+                        const int w = juce::jmax (1, (int) (0.010 * sr));
+                        double acc = 0.0;
+                        float most = 0.0f;
+                        for (int i = 0; i < postLen; ++i)
+                        {
+                            acc += juce::jmax (std::abs (under.getSample (0, i)), std::abs (under.getSample (1, i)));
+                            if (i >= w) acc -= juce::jmax (std::abs (under.getSample (0, i - w)), std::abs (under.getSample (1, i - w)));
+                            e[(size_t) i] = (float) (acc / w);
+                            most = juce::jmax (most, e[(size_t) i]);
+                        }
+                        for (int i = 0; i < postLen; ++i) sounding[(size_t) i] = e[(size_t) i] > 0.1f * most;
+                    }
+                    auto songTakenDb = [&] (float c)
+                    {
+                        for (int i = 0; i < postLen; ++i) hit[(size_t) i] = c * steady[(size_t) i];
+                        build();
+                        const auto g = truePeakGain (trial, 0, L, sr, ceiling, &before, 0);
+                        double acc = 0.0;
+                        int count = 0;
+                        for (int i = 0; i < postLen && ! g.empty(); ++i)
+                            if (sounding[(size_t) i])
+                            {
+                                acc += juce::Decibels::gainToDecibels (juce::jmax (1.0e-4f, g[(size_t) i]));
+                                ++count;
+                            }
+                        return count > 0 ? acc / count : 0.0;
+                    };
+                    const double budgetDb = -0.35;
+                    float c = 1.0f;
+                    if (songTakenDb (1.0f) < budgetDb)
+                    {
+                        float cLo = 0.0f, cHi = 1.0f;
+                        for (int it = 0; it < 8; ++it)
+                        {
+                            const float mid = 0.5f * (cLo + cHi);
+                            (songTakenDb (mid) < budgetDb ? cHi : cLo) = mid;
+                        }
+                        c = cLo;
+                    }
+                    for (int i = 0; i < postLen; ++i) hit[(size_t) i] = c * steady[(size_t) i];
                 }
                 for (int ch = 0; ch < 2; ++ch)
                     for (int i = 0; i < L; ++i)
