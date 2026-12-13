@@ -154,6 +154,10 @@ struct Move
     // side. The move's ramp is mirrored: full strength at the seam, fading out across IN.
     bool onIn = false;
 
+    // Impact / Sub Boom / Downlifter: the song keeps its full volume under the hit (a hit that
+    // would go over is turned down instead of the song with it, so a vocal on the downbeat stays on top).
+    bool keepSong = false;
+
     // How the move ramps over its time (see curveNames()); 0 = the move's own shape.
     int curve = 0;
     std::array<float, 16> curvePoints { 0.0f, 0.0667f, 0.1333f, 0.2f, 0.2667f, 0.3333f, 0.4f, 0.4667f,

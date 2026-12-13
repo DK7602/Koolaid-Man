@@ -288,6 +288,8 @@ void MoveStackView::showRowMenu (int index)
     menu.addItem (9, "Lock (Keep on ROLL)", true, m.locked);
     if (km::moveCanPlayIn (m.type))
         menu.addItem (14, "Play on the IN Side (After the Seam)", ! (m.type == km::MoveType::Atmos && m.mode == 6), m.onIn);
+    if (km::playsAfterDrop (m.type))
+        menu.addItem (15, "Keep the Song at Full Volume (Hits Sit Under It)", true, m.keepSong);
     if (km::moveTakesSample (m.type))
     {
         menu.addItem (12, m.hasSample() ? "Your Sample: " + m.sampleName + " (Change...)" : "Use Your Own Sample...", true, m.hasSample());
@@ -355,6 +357,13 @@ void MoveStackView::showRowMenu (int index)
         else if (result == 12) { if (onLoadSample) onLoadSample (uid); return; }
         else if (result == 13) { m.sampleId = {}; m.sampleName = {}; m.samplePath = {}; }
         else if (result == 14) { m.onIn = ! m.onIn; m.customRegion = false; }
+        else if (result == 15)
+        {
+            // (for every hit after the drop of this transition: the song stays on top of all of them)
+            const bool on = ! m.keepSong;
+            for (auto& o : mv)
+                if (km::playsAfterDrop (o.type)) o.keepSong = on;
+        }
 
         if (onStackEdited) onStackEdited();
         refresh();

@@ -336,6 +336,13 @@ juce::String Move::stackLabel() const
         c.onIn = false;
         return "IN: " + c.stackLabel();
     }
+    if (keepSong && playsAfterDrop (type))   // (the song stays at full volume under it)
+    {
+        Move c = *this;
+        c.keepSong = false;
+        const auto l = c.stackLabel();
+        return l.endsWithChar (')') ? l.dropLastCharacters (1) + ", Song on Top)" : l + " (Song on Top)";
+    }
     const auto& d = divisions();
     const juce::String div = moveLengthText (*this, true);
     const auto modes = modeNames (type);
@@ -490,6 +497,8 @@ juce::ValueTree Move::toTree() const
         t.setProperty ("tensionLink", true, nullptr);
     if (onIn)
         t.setProperty ("onIn", true, nullptr);
+    if (keepSong)
+        t.setProperty ("keepSong", true, nullptr);
     if (locked)
         t.setProperty ("locked", true, nullptr);
     if (inSeconds)
@@ -539,6 +548,7 @@ Move Move::fromTree (const juce::ValueTree& t)
     m.tensionLink = t.getProperty ("tensionLink", false);
     m.locked = t.getProperty ("locked", false);
     m.onIn = (bool) t.getProperty ("onIn", false) && moveCanPlayIn (m.type);
+    m.keepSong = (bool) t.getProperty ("keepSong", false) && playsAfterDrop (m.type);
     m.inSeconds = t.getProperty ("inSeconds", false);
     m.seconds = fl ("seconds", 2.0f, 0.05f, 60.0f);
     m.sampleId = t.getProperty ("sampleId").toString();
@@ -577,7 +587,8 @@ bool Move::operator== (const Move& o) const
         && customRegion == o.customRegion && (! customRegion || (regionStart == o.regionStart && regionEnd == o.regionEnd))
         && curve == o.curve && (curve != curveCustom || curvePoints == o.curvePoints) && tensionLink == o.tensionLink && locked == o.locked
         && patternOn == o.patternOn && pattern == o.pattern && sampleId == o.sampleId
-        && inSeconds == o.inSeconds && (! inSeconds || seconds == o.seconds) && onIn == o.onIn;
+        && inSeconds == o.inSeconds && (! inSeconds || seconds == o.seconds) && onIn == o.onIn
+        && keepSong == o.keepSong;
 }
 
 juce::String keyName (int tonic, bool minor)

@@ -427,8 +427,10 @@ namespace
         // after-drop moves (Impact, Sub Boom) land on the downbeat
         if (postLen > 0 || seg.inLength > 0)
         {
-            juce::AudioBuffer<float> post (2, juce::jmax (1, postLen));
+            juce::AudioBuffer<float> post (2, juce::jmax (1, postLen)), under (2, juce::jmax (1, postLen));
             post.clear();
+            under.clear();   // (hits that sit under the song: see Move::keepSong)
+            bool anyUnder = false;
             for (auto& m : z.moves)
             {
                 if (juce::Thread::currentThreadShouldExit())
@@ -438,9 +440,11 @@ namespace
                 MoveContext pc = ctx;
                 pc.samplesPerBeat = spbIn;   // after the seam: the tempo there
                 pc.userSample = sampleFor (model, m);
+                auto& into = m.keepSong && playsAfterDrop (m.type) ? under : post;
+                anyUnder |= &into == &under;
                 if (! m.customRegion)
                 {
-                    renderAfterDrop (m, pc, post);
+                    renderAfterDrop (m, pc, into);
                     continue;
                 }
                 // timed hit: starts regionStart beats after the drop and rings for the region's length
@@ -453,7 +457,7 @@ namespace
                 sc.lengthOverride = len / spbIn;
                 renderAfterDrop (m, sc, part);
                 for (int ch = 0; ch < 2; ++ch)
-                    post.addFrom (ch, off, part, ch, 0, len);
+                    into.addFrom (ch, off, part, ch, 0, len);
             }
             // -1 dBTP, but the audio that was already after the drop keeps its own level
             const int tpLen = juce::jmax (postLen, seg.inLength);
@@ -470,6 +474,42 @@ namespace
                     seg.mix.addFrom (ch, n, post, ch, 0, postLen);
                     seg.fx.addFrom (ch, n, post, ch, 0, postLen);
                 }
+            if (postLen > 0 && anyUnder)
+            {
+                // Hits set to sit under the song (Move::keepSong): what would go over turns the hit
+                // down, not the song with it (the first line of a verse ducked under it). Only the
+                // hit moves, so it's turned down by more than the limiter asks for, a few times
+                // over, until what's left fits.
+                juce::AudioBuffer<float> base (2, tpLen), trial (2, tpLen);
+                for (int ch = 0; ch < 2; ++ch)
+                    base.copyFrom (ch, 0, seg.mix, ch, n, tpLen);
+                const auto baseGain = truePeakGain (base, 0, tpLen, sr, ceiling, &before, 0);   // (over without it: not its doing)
+                std::vector<float> hit ((size_t) postLen, 1.0f);
+                for (int pass = 0; pass < 12; ++pass)
+                {
+                    trial.makeCopyOf (base);
+                    for (int ch = 0; ch < 2; ++ch)
+                        for (int i = 0; i < postLen; ++i)
+                            trial.addSample (ch, i, under.getSample (ch, i) * hit[(size_t) i]);
+                    const auto g = truePeakGain (trial, 0, tpLen, sr, ceiling, &before, 0);
+                    if (g.empty()) break;
+                    bool moved = false;
+                    for (int i = 0; i < postLen; ++i)
+                    {
+                        const float own = baseGain.empty() ? 1.0f : baseGain[(size_t) i];
+                        const float r = juce::jmin (1.0f, g[(size_t) i] / juce::jmax (1.0e-6f, own));
+                        if (r < 0.9999f) { hit[(size_t) i] *= r * r * r * r; moved = true; }
+                    }
+                    if (! moved) break;
+                }
+                for (int ch = 0; ch < 2; ++ch)
+                    for (int i = 0; i < postLen; ++i)
+                    {
+                        const float v = under.getSample (ch, i) * hit[(size_t) i];
+                        seg.mix.addSample (ch, n + i, v);
+                        seg.fx.addSample (ch, n + i, v);
+                    }
+            }
             const auto gain = truePeakGain (seg.mix, n, tpLen, sr, ceiling, &before, 0);
             applyGain (seg.mix, n, gain);
             applyGain (seg.fx, n, gain);

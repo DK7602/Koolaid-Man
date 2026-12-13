@@ -2653,6 +2653,65 @@ int main (int argc, char** argv)
         failures += fails;
     }
 
+    // ---- an Impact and a Sub Boom on a loud song: the hits are turned down to fit, never the song
+    //      under them (the first line of a verse ducked under the hit)
+    {
+        auto loud = std::make_shared<ClipData>();
+        loud->audio.makeCopyOf (clip->audio);
+        loud->sampleRate = sr;
+        loud->name = "loud beat";
+        const float pk = loud->audio.getMagnitude (0, loud->audio.getNumSamples());
+        loud->audio.applyGain (0.97f / juce::jmax (1.0e-6f, pk));   // (a hot master, just under 0 dBFS)
+        struct Out { double songDb, hits; float tpMix, tpSong; };
+        auto renderWith = [&] (bool keep)
+        {
+            DropModel m = model;
+            m.music = loud;
+            Move imp = defaultMove (MoveType::Impact);
+            imp.knob = 1.0f;
+            imp.keepSong = keep;
+            Move boom = defaultMove (MoveType::Boom);
+            boom.knob = 1.0f;
+            boom.keepSong = keep;
+            m.moves = { imp, boom };
+            auto r = renderDrop (m, analysis, 1);
+            const juce::int64 a = r->zoneEnd + 64, b = juce::jmin<juce::int64> (r->zoneEnd + (juce::int64) (4.0 * m.samplesPerBeat (sr)), loud->audio.getNumSamples());
+            double songOut = 0.0, songIn = 0.0, hits = 0.0;
+            for (juce::int64 p = a; p < b; ++p)
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    const double o = r->sampleAt (RenderResult::Layer::music, ch, p), in = loud->audio.getSample (ch, (int) p);
+                    songOut += o * o;
+                    songIn += in * in;
+                    hits += std::abs (r->sampleAt (RenderResult::Layer::fx, ch, p));
+                }
+            const auto mixAfter = r->copyOf (RenderResult::Layer::mix, a, b);
+            juce::AudioBuffer<float> songAfter (2, (int) (b - a));
+            for (int ch = 0; ch < 2; ++ch) songAfter.copyFrom (ch, 0, loud->audio, ch, (int) a, (int) (b - a));
+            return Out { 10.0 * std::log10 (songOut / juce::jmax (1.0e-12, songIn)), hits / (double) (b - a),
+                         measureTruePeak (mixAfter, 0, mixAfter.getNumSamples(), sr), measureTruePeak (songAfter, 0, songAfter.getNumSamples(), sr) };
+        };
+        const auto usual = renderWith (false), keep = renderWith (true);
+        const float allowed = juce::jmax (juce::Decibels::decibelsToGain (-1.0f), keep.tpSong) * 1.01f;
+        std::cout << "impact + sub boom on a loud song: the song under them " << juce::String (usual.songDb, 2) << " dB as usual, "
+                  << juce::String (keep.songDb, 2) << " dB with Keep the Song at Full Volume (hits " << juce::String (keep.hits, 4)
+                  << " average, true peak " << juce::String (juce::Decibels::gainToDecibels (keep.tpMix), 2) << " dB, the song's own "
+                  << juce::String (juce::Decibels::gainToDecibels (keep.tpSong), 2) << " dB)\n";
+        if (usual.songDb > -0.5 || keep.songDb < -0.1 || keep.hits < 1.0e-3 || keep.tpMix > allowed)
+        {
+            std::cout << "FAIL: Keep the Song at Full Volume under the hits after the drop\n";
+            ++failures;
+        }
+        Move k = defaultMove (MoveType::Impact);
+        k.keepSong = true;
+        const auto back = Move::fromTree (k.toTree());
+        if (! (back == k) || ! back.keepSong || back.stackLabel().indexOf ("Song on Top") < 0 || back == defaultMove (MoveType::Impact))
+        {
+            std::cout << "FAIL: Keep the Song at Full Volume isn't saved (or shown)\n";
+            ++failures;
+        }
+    }
+
     std::cout << (failures == 0 ? "ALL TESTS PASSED" : "FAILURES: " + juce::String (failures)) << "\n";
     return failures == 0 ? 0 : 1;
 }
