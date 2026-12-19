@@ -1402,7 +1402,8 @@ void KoolaidEditor::showSongSavantMenu (juce::PopupMenu::Options options)
     menu.addItem (-4, sv::DropsStore::cloudIsOn() ? "The cloud is on: your drops go to your other computer too"
                                                   : "The cloud is off: your drops stay on this computer (turn it on in Song Savant)", false);
     menu.addItem (3, "How it works...");
-    menu.showMenuAsync (options, [this, songs, drops] (int r)
+    const juce::Component::SafePointer<KoolaidEditor> safe (this);
+    menu.showMenuAsync (options, [this, safe, songs, drops] (int r)
     {
         if (r >= 100 && r < 100 + (int) songs.size())
         {
@@ -1412,7 +1413,7 @@ void KoolaidEditor::showSongSavantMenu (juce::PopupMenu::Options options)
                 juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Sync to Song Savant",
                     "Bring in \"" + song.name + "\" from Song Savant?\n\nIt takes the place of the song and the transitions in this Koolaid Man.",
                     "BRING IT IN", "CANCEL", this,
-                    juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<KoolaidEditor> (this), song] (int ok)
+                    juce::ModalCallbackFunction::create ([safe, song] (int ok)
                     {
                         if (ok != 0 && safe != nullptr) safe->syncToSongSavant (song);
                     }));
