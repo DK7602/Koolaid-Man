@@ -54,6 +54,27 @@ namespace
 }
 
 //==============================================================================
+namespace
+{
+    // "Only what you have": the other Grabber Audio apps (Song Savant) see Koolaid Man is on this computer
+    void markKoolaidManInstalled (juce::AudioProcessor::WrapperType type)
+    {
+        if (type == juce::AudioProcessor::wrapperType_Undefined) return;   // (the tests: not an app or a plug-in)
+        auto format = ga::Format::standalone;
+        auto file = juce::File::getSpecialLocation (juce::File::currentApplicationFile);
+        if (type != juce::AudioProcessor::wrapperType_Standalone)
+        {
+            format = type == juce::AudioProcessor::wrapperType_AudioUnit ? ga::Format::au
+                   : type == juce::AudioProcessor::wrapperType_LV2 ? ga::Format::lv2 : ga::Format::vst3;
+            // the plug-in's own file, or the bundle (Koolaid Man.vst3) it's inside
+            file = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+            for (auto f = file; f.getParentDirectory() != f; f = f.getParentDirectory())
+                if (f.hasFileExtension ("vst3;component;lv2")) { file = f; break; }
+        }
+        ga::markInstalled (ga::apps::koolaidMan, JucePlugin_VersionString, format, file);
+    }
+}
+
 KoolaidProcessor::KoolaidProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput ("Input", juce::AudioChannelSet::stereo(), true)
@@ -84,6 +105,8 @@ KoolaidProcessor::KoolaidProcessor()
     }
 
     formatManager.registerBasicFormats();
+    markKoolaidManInstalled (wrapperType);
+    dropStore->refresh();   // (the cloud: only when it's turned on)
 
     for (int t = 0; t < numMoveTypes; ++t)
         model.templates[(size_t) t] = defaultMove ((MoveType) t);
@@ -110,6 +133,8 @@ KoolaidProcessor::~KoolaidProcessor()
     km::diag::write ("#" + juce::String (instanceId) + " removing the plug-in (" + audioThreadState() + ")");
     km::diag::Scope logged ("#" + juce::String (instanceId) + " removing the plug-in");
     stopTimer();
+    if (dropsSaveWanted.exchange (false) && juce::MessageManager::existsAndIsCurrentThread())
+        saveSongSavantDrops();
     // stop the render thread first: it may be about to hand over a result (found by
     // ThreadSanitizer: clearing the callback while the thread reads it could crash on unload).
     // It's cut off from us at once and given up to 3 s; if it's still busy it finishes on its
@@ -721,6 +746,9 @@ void KoolaidProcessor::timerCallback()
         if (tl.isLocked() && offlineHold != nullptr)
             offlineHold.reset();
     }
+
+    if (dropsSaveWanted.exchange (false))
+        saveSongSavantDrops();   // (the project was saved: its Song Savant plan is kept too)
 
     const auto now = juce::Time::getMillisecondCounter();
     const auto* inUse = audioInUse.load();
@@ -2516,6 +2544,8 @@ void KoolaidProcessor::finishCapture()
         else
         {
             sameSong = musicSource != nullptr && musicSource->name == s->name;
+            // a song from Song Savant captured from its start: your real mix of it (its transitions stay)
+            if (ssSong.active() && captureStartBar.load() == model.clipStartBar) sameSong = true;
             musicSource = s;
         }
         rebuildClips();
@@ -2570,6 +2600,11 @@ void KoolaidProcessor::rebuildClips()
 void KoolaidProcessor::musicReplaced (bool sameSong)
 {
     lastLineUpShift = 0;
+    if (! sameSong && ! loadingSongSavant)
+    {
+        ssSong = {};
+        model.knownHits = nullptr;
+    }
     if (! sameSong)
     {
         tempoFixes.clear();
@@ -2719,7 +2754,7 @@ bool KoolaidProcessor::loadAudioFile (const juce::File& file, int slot, juce::St
 void KoolaidProcessor::clearSlot (int slot)
 {
     if (slot == 1) { drumSource = nullptr; model.drums = nullptr; }
-    else           { musicSource = nullptr; model.music = nullptr; playing.store (false); fresh = {}; }
+    else           { musicSource = nullptr; model.music = nullptr; playing.store (false); fresh = {}; ssSong = {}; model.knownHits = nullptr; }
     modelChanged (false);
 }
 
@@ -3014,6 +3049,23 @@ void KoolaidProcessor::getStateInformation (juce::MemoryBlock& destData)
         sb.setProperty ("atTransition", b.atTransition, nullptr);
         t.appendChild (sb, nullptr);
     }
+    if (ssSong.active())
+    {
+        juce::ValueTree ss ("SONGSAVANT");
+        ss.setProperty ("songId", ssSong.songId, nullptr);
+        ss.setProperty ("name", ssSong.name, nullptr);
+        ss.setProperty ("bpm", ssSong.bpm, nullptr);
+        ss.setProperty ("timeSignature", juce::String (ssSong.tsNum) + "/" + juce::String (ssSong.tsDen), nullptr);
+        ss.setProperty ("bars", ssSong.bars, nullptr);
+        km::songsavant::Drops forMap;
+        forMap.sections = ssSong.sections;
+        ss.setProperty ("sections", juce::JSON::toString (juce::JSON::parse (km::songsavant::toText (forMap)).getProperty ("sections", {}), true), nullptr);
+        if (model.knownHits != nullptr) ss.setProperty ("hits", model.knownHits->toText(), nullptr);
+        t.appendChild (ss, nullptr);
+        // saving the project keeps its plan for Song Savant's song too (here, and in the cloud when it's on)
+        if (juce::MessageManager::existsAndIsCurrentThread()) saveSongSavantDrops();
+        else dropsSaveWanted.store (true);
+    }
     t.setProperty ("sectionsManual", sectionsManual, nullptr);
     if (sectionsEdited)
     {
@@ -3237,6 +3289,31 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
                 b.blend = juce::jlimit (0, 1, (int) sb.getProperty ("blend", 0));
                 b.atTransition = juce::jlimit (0, 1000000, (int) sb.getProperty ("atTransition", 0));
             }
+    ssSong = {};
+    model.knownHits = nullptr;
+    if (auto ss = t.getChildWithName ("SONGSAVANT"); ss.isValid())
+    {
+        // (read through the drop plan's reader: the same checks)
+        juce::DynamicObject::Ptr o = new juce::DynamicObject();
+        o->setProperty ("format", 1);
+        o->setProperty ("songId", ss.getProperty ("songId").toString());
+        o->setProperty ("name", ss.getProperty ("name").toString());
+        o->setProperty ("bpm", (double) ss.getProperty ("bpm", 0.0));
+        o->setProperty ("timeSignature", ss.getProperty ("timeSignature", "4/4").toString());
+        o->setProperty ("bars", (int) ss.getProperty ("bars", 0));
+        o->setProperty ("sections", juce::JSON::parse (ss.getProperty ("sections").toString()));
+        if (auto d = km::songsavant::fromText (juce::JSON::toString (juce::var (o.get()))))
+        {
+            ssSong.songId = d->songId;
+            ssSong.name = d->name;
+            ssSong.bpm = d->bpm;
+            ssSong.tsNum = d->tsNum;
+            ssSong.tsDen = d->tsDen;
+            ssSong.bars = d->bars;
+            ssSong.sections = d->sections;
+            model.knownHits = km::KnownHits::fromText (ss.getProperty ("hits").toString());
+        }
+    }
     userSections.clear();
     sectionsEdited = false;
     sectionsManual = t.getProperty ("sectionsManual", false);
@@ -3846,6 +3923,247 @@ int KoolaidProcessor::addTransitionAtSection (int i)
     const auto secs = getSections();
     if (i <= 0 || i >= (int) secs.size()) return 0;
     return addTransition (secs[(size_t) i].start, suggestTransitionKind (secs[(size_t) i - 1], secs[(size_t) i]));
+}
+
+//============================================================================== SONG SAVANT
+bool KoolaidProcessor::songSavantOffered() const
+{
+    return ssSong.active() || km::songsavant::isInstalled() || dropStore->any();
+}
+
+void KoolaidProcessor::startFresh()
+{
+    undoStack.clear();
+    redoStack.clear();
+    abUsed[0] = abUsed[1] = false;
+    lastEditTime = 0;
+    restoring = true;   // (a new song isn't an edit of the old one)
+    modelChanged (false);
+    restoring = false;
+    committed = captureEdit();
+    if (onModelReplaced) onModelReplaced();
+}
+
+juce::String KoolaidProcessor::startSongSavantSong (const km::songsavant::Song& song, bool withDrums)
+{
+    juce::String err;
+    const juce::ScopedValueSetter<bool> loading (loadingSongSavant, true);
+    if (! loadAudioFile (song.songFile(), 0, err)) return err;
+    if (withDrums && song.drumsFile().existsAsFile())
+    {
+        if (! loadAudioFile (song.drumsFile(), 1, err)) return err;
+    }
+    else if (drumSource != nullptr)
+    {
+        drumSource = nullptr;   // (at home your mix brings the real drums; the map says where they hit)
+        model.drums = nullptr;
+    }
+    // the song's tempo and bars, from bar 1
+    model.bpm = song.bpm;
+    model.tempoChanges.clear();
+    tempoFixes.clear();
+    model.tsNum = song.tsNum;
+    model.tsDen = song.tsDen;
+    if (model.clipStartBar != 1)
+    {
+        model.clipStartBar = juce::jmax (model.firstBar, 1);
+        forgetAnchor ("a song from Song Savant starts at bar 1");
+    }
+    noteTempoEdit ("a song from Song Savant: " + juce::String (song.bpm, 2) + " BPM, " + juce::String (song.tsNum) + "/" + juce::String (song.tsDen));
+    model.knownHits = km::songsavant::hitsOf (song);
+    // its sections, as Song Savant has them
+    sectionsManual = true;
+    setSections (km::songsavant::sectionsOf (song));
+    ssSong.songId = song.songId;
+    ssSong.name = song.name;
+    ssSong.bpm = song.bpm;
+    ssSong.tsNum = song.tsNum;
+    ssSong.tsDen = song.tsDen;
+    ssSong.bars = song.bars;
+    ssSong.sections = song.sections;
+    return {};
+}
+
+juce::String KoolaidProcessor::syncToSongSavant (const km::songsavant::Song& song)
+{
+    km::diag::Scope logged ("#" + juce::String (instanceId) + " SYNC TO SONG SAVANT");
+    if (auto err = startSongSavantSong (song, true); err.isNotEmpty()) return err;
+    // a transition at every section change, already the right way
+    const auto ts = km::songsavant::transitionsFor (song);
+    model.others.clear();
+    if (! ts.empty())
+    {
+        loadTransition (ts.front());
+        model.others.assign (ts.begin() + 1, ts.end());
+    }
+    else
+    {
+        setDefaultZone();
+    }
+    if (model.songB.atTransition != 0) model.songB.atTransition = model.transitionId;
+    startFresh();
+    logged.extra = ": " + juce::String ((int) ts.size()) + " transition(s), " + juce::String ((int) song.sections.size()) + " section(s)";
+    return {};
+}
+
+km::songsavant::Drops KoolaidProcessor::currentDrops() const
+{
+    km::songsavant::Drops d;
+    d.songId = ssSong.songId;
+    d.name = ssSong.name;
+    d.bpm = ssSong.bpm;
+    d.tsNum = ssSong.tsNum;
+    d.tsDen = ssSong.tsDen;
+    d.bars = ssSong.bars;
+    d.lengthBeats = model.clipLengthBeats();
+    d.sections = ssSong.sections;
+    const auto secs = getSections();
+    const double bpb = model.beatsPerBar();
+    int i = 0;
+    for (const auto& t : getTransitions())
+    {
+        if (t.id == model.transitionId) d.edited = i;
+        d.transitions.push_back ({ km::songsavant::anchorFor (t.zoneEnd, secs, bpb), t });
+        ++i;
+    }
+    return d;
+}
+
+void KoolaidProcessor::saveSongSavantDrops()
+{
+    if (! ssSong.active() || model.music == nullptr) return;
+    dropStore->put (currentDrops());
+}
+
+juce::String KoolaidProcessor::loadSongSavantDrops (const juce::String& songId, bool& ok)
+{
+    km::diag::Scope logged ("#" + juce::String (instanceId) + " LOAD MY SONG SAVANT DROPS");
+    ok = false;
+    auto plan = dropStore->get (songId);
+    if (! plan.has_value() || plan->transitions.empty())
+        return "There are no drops saved for that song.";
+    auto& d = *plan;
+    juce::StringArray notConnected;
+    const int samplesMissing = km::songsavant::findSamples (d, &notConnected);
+
+    // Song Savant's current map of the song (an added verse moves the transitions after it)
+    km::songsavant::Song song;
+    if (auto here = km::songsavant::findSong (d.songId))
+    {
+        song = *here;
+        if (auto err = startSongSavantSong (song, false); err.isNotEmpty()) return err;
+    }
+    else if (model.music != nullptr)
+    {
+        // Song Savant hasn't written it on this computer: the map it was made on, on the song loaded now
+        song.songId = d.songId;
+        song.name = d.name;
+        song.bpm = d.bpm;
+        song.tsNum = d.tsNum;
+        song.tsDen = d.tsDen;
+        song.bars = d.bars;
+        song.sections = d.sections;
+        const juce::ScopedValueSetter<bool> loading (loadingSongSavant, true);
+        model.bpm = song.bpm;
+        model.tempoChanges.clear();
+        model.tsNum = song.tsNum;
+        model.tsDen = song.tsDen;
+        sectionsManual = true;
+        setSections (km::songsavant::sectionsOf (song));
+        ssSong.songId = song.songId;
+        ssSong.name = song.name;
+        ssSong.bpm = song.bpm;
+        ssSong.tsNum = song.tsNum;
+        ssSong.tsDen = song.tsDen;
+        ssSong.bars = song.bars;
+        ssSong.sections = song.sections;
+    }
+    else
+    {
+        return "Song Savant hasn't put \"" + d.name + "\" on this computer yet. Open Song Savant (with the cloud on, the song "
+               "comes down by itself) and save it once, then try again.";
+    }
+
+    // each transition on its section change
+    const auto secs = getSections();
+    const double bpb = model.beatsPerBar(), songBeats = model.clipLengthBeats();
+    struct Item { km::Transition t; bool edited = false; };
+    std::vector<Item> placed;
+    int byBar = 0, lost = 0;
+    for (size_t i = 0; i < d.transitions.size(); ++i)
+    {
+        bool viaBar = false;
+        const auto seam = km::songsavant::place (d.transitions[i].anchor, secs, bpb, songBeats, &viaBar);
+        if (! seam.has_value()) { ++lost; continue; }
+        auto t = d.transitions[i].transition;
+        const double shift = *seam - t.zoneEnd;
+        t.zoneStart = juce::jmax (0.0, t.zoneStart + shift);
+        t.zoneEnd = *seam;
+        if (viaBar) ++byBar;
+        placed.push_back ({ t, (int) i == d.edited });
+    }
+    std::sort (placed.begin(), placed.end(), [] (const Item& a, const Item& b) { return a.t.zoneEnd < b.t.zoneEnd; });
+    std::vector<Item> kept;
+    for (auto& p : placed)
+    {
+        if (! kept.empty())
+        {
+            const double prevEnd = kept.back().t.endBeats();
+            if (p.t.zoneEnd - prevEnd < 0.25) { ++lost; continue; }   // (two on one spot: the first stays)
+            p.t.zoneStart = juce::jmax (p.t.zoneStart, prevEnd);
+            kept.back().t.inBeats = juce::jmin (kept.back().t.inBeats, juce::jmax (0.0, p.t.zoneStart - kept.back().t.zoneEnd));
+        }
+        p.t.inBeats = juce::jmin (p.t.inBeats, juce::jmax (0.0, songBeats - p.t.zoneEnd));
+        kept.push_back (p);
+    }
+    if (kept.empty()) return "None of the drops saved for \"" + d.name + "\" fit the song as it is now.";
+    int id = 0;
+    size_t editedAt = 0;
+    for (size_t i = 0; i < kept.size(); ++i)
+    {
+        kept[i].t.id = ++id;
+        if (kept[i].edited) editedAt = i;
+    }
+    model.others.clear();
+    for (size_t i = 0; i < kept.size(); ++i)
+        if (i != editedAt) model.others.push_back (kept[i].t);
+    loadTransition (kept[editedAt].t);
+    model.songB.atTransition = 0;
+    restoreMissingSamples();   // your own sounds, where they are on this computer
+    startFresh();
+    if (! settings.followMix) setFollowMix (true);
+
+    juce::String msg;
+    msg << "Loaded " << (int) kept.size() << (kept.size() == 1 ? " transition" : " transitions") << " for \"" << d.name << "\". "
+        << "FOLLOW MY MIX is on: play the song once to hear your real sounds, then once more.";
+    if (byBar > 0)
+        msg << "\n" << byBar << (byBar == 1 ? " was" : " were") << " put on the same bar as before (the section change it was on isn't in the song now).";
+    if (lost > 0)
+        msg << "\n" << lost << " didn't" << " fit the song as it is now and " << (lost == 1 ? "was" : "were") << " left out.";
+    if (std::abs (song.bpm - d.bpm) > 0.01)
+        msg << "\nThe song's tempo changed in Song Savant since (" << juce::String (d.bpm, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".")
+            << " to " << juce::String (song.bpm, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") << " BPM).";
+    if (samplesMissing > 0)
+        msg << "\nYour own " << (samplesMissing == 1 ? "sound isn't" : "sounds aren't") << " here"
+            << (notConnected.isEmpty() ? juce::String() : " (" + notConnected.joinIntoString (", ") + " not connected)")
+            << ": the built-in " << (samplesMissing == 1 ? "sound plays" : "sounds play") << " instead.";
+    logged.extra = ": " + juce::String ((int) kept.size()) + " placed (" + juce::String (byBar) + " by bar, " + juce::String (lost) + " left out)";
+    ok = true;
+    return msg;
+}
+
+juce::StringArray KoolaidProcessor::songSavantWarnings (bool shortForm) const
+{
+    juce::StringArray w;
+    if (! ssSong.active()) return w;
+    auto bpmText = [] (double b) { return juce::String (b, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd ("."); };
+    if (hostHasTempo.load() && std::abs (hostBpm.load() - ssSong.bpm) > 0.05)
+        w.add (shortForm ? "SET CUBASE'S TEMPO TO " + bpmText (ssSong.bpm) + " BPM" :"Cubase's tempo is " + bpmText (hostBpm.load()) + " BPM, but \"" + ssSong.name + "\" is " + bpmText (ssSong.bpm)
+               + " BPM in Song Savant. Set Cubase's tempo to " + bpmText (ssSong.bpm) + ", or the transitions land in the wrong places.");
+    if (model.clipStartBar != 1)
+        w.add (shortForm ? juce::String ("PUT THE SONG AT BAR 1 IN CUBASE") :"\"" + ssSong.name + "\" should start at bar 1 in Cubase, but here it starts at bar " + juce::String (model.clipStartBar)
+               + ". Put your Song Savant parts at bar 1.");
+    return w;
 }
 
 //==============================================================================

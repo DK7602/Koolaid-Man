@@ -28,6 +28,7 @@ public:
     void tick();                              // (timer) follow the playhead while zoomed in
     std::function<void()> onEdited;           // the edited transition changed (re-render, mark the preset)
     std::function<void()> onSongChanged;      // transitions added / removed / selected: refresh everything
+    std::function<void (juce::PopupMenu::Options)> onSongSavantMenu;   // SONG SAVANT clicked (the editor shows its menu)
     /** Ask for a line of text (title, message, starting text, what to do with it on OK). */
     std::function<void (const juce::String&, const juce::String&, const juce::String&, std::function<void (const juce::String&)>)> onAskText;
 
@@ -42,7 +43,9 @@ public:
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
     /** Where the controls are (for tests and the snapshot tool). */
-    enum Control { addBtn = 0, prevBtn, infoBox, nextBtn, kindBox, inBox, templatesBtn, copyBtn, variationBtn, sectionsBtn, deleteBtn, numControls };
+    enum Control { addBtn = 0, prevBtn, infoBox, nextBtn, kindBox, inBox, templatesBtn, copyBtn, variationBtn, sectionsBtn, deleteBtn,
+                   songSavantBtn,   // (top left, only when Song Savant is on this computer or drops are here)
+                   numControls };
     juce::Rectangle<float> controlBounds (Control c) const { return controls[(size_t) c]; }
 
 private:
@@ -82,6 +85,7 @@ private:
     void stepTransition (int delta);
     void addAt (double seamBeat, km::TransitionKind);
     void songChanged();
+    void paintSongSavant (juce::Graphics&);
 
     void rebuildPeaks();
 

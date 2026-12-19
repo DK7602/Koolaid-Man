@@ -29,7 +29,7 @@ What the plan asks of Koolaid Man (Part 2):
         `client/grabber_cloud`), linked into the plug-in and the test programs; curl on Linux (CMake + build.yml); the
         tests use a made-up shared folder (`GRABBER_AUDIO_TEST_FOLDER`) so they never touch the real one
 - [ ] 2. "Only what you have": `ga::markInstalled ("km", ...)` when the plug-in or the app starts
-- [ ] 3. `src/SongSavantLink.*` (no UI): reading `For Koolaid Man` (the list of songs, `map.json`), the sections and the
+- [x] 3. `src/SongSavantLink.*` (no UI): reading `For Koolaid Man` (the list of songs, `map.json`), the sections and the
         transitions it offers, the drum hits, anchors (making them, placing them on a newer map), the `km.drops` text
         (write and read, own samples by the drive rule), the cloud copy (`ga::Sync ("km", ...)`, only when it's on)
 - [x] 4. The engine: the drum moves use the map's hits (no detection) for a song from Song Savant

@@ -9,6 +9,7 @@
 #include <optional>
 #include <limits>
 #include "MixCompare.h"
+#include "SongSavantLink.h"
 
 /** Raw audio as it was loaded (at its own sample rate). */
 struct SourceAudio
@@ -262,6 +263,36 @@ public:
     /** A transition on the line between section i - 1 and section i, of the kind the energy
         change suggests. Returns its id (0 if there's no room). */
     int addTransitionAtSection (int i);
+
+    //========================================================================== SONG SAVANT
+    /** A song made in Song Savant (SYNC TO SONG SAVANT, or LOAD MY SONG SAVANT DROPS): its id, name, tempo and map. */
+    struct SongSavantSong
+    {
+        juce::String songId, name;
+        double bpm = 0.0;
+        int tsNum = 4, tsDen = 4, bars = 0;
+        std::vector<km::songsavant::MapSection> sections;
+        bool active() const { return songId.isNotEmpty(); }
+    };
+    const SongSavantSong& getSongSavantSong() const { return ssSong; }
+    /** The SONG SAVANT menu is there: Song Savant is on this computer, or drop plans are (from the cloud), or this
+        project's song came from it. */
+    bool songSavantOffered() const;
+    /** SYNC TO SONG SAVANT: loads the song (AUDIO 1), its drums (AUDIO 2), its tempo and section map, a transition at
+        every section change (already the right way), and the drum moves use its hits. "" or what went wrong. */
+    juce::String syncToSongSavant (const km::songsavant::Song&);
+    /** LOAD MY SONG SAVANT DROPS: the plan saved for that song, each transition placed by its section change on
+        Song Savant's current map; FOLLOW MY MIX goes on (the sketch audio is a stand-in until it hears your mix).
+        What it did, in plain words (ok = false: it couldn't). */
+    juce::String loadSongSavantDrops (const juce::String& songId, bool& ok);
+    /** The plan of this song as it is now (its transitions tied to their section changes) */
+    km::songsavant::Drops currentDrops() const;
+    /** Keeps the plan (here, and in the cloud when it's on). Saving the project does it too. */
+    void saveSongSavantDrops();
+    /** Plain warnings for a song from Song Savant (Cubase's tempo, bar 1): empty when all's well.
+        shortForm: a few words each (for the TRANSITIONS tab). */
+    juce::StringArray songSavantWarnings (bool shortForm = false) const;
+    km::songsavant::DropsStore& dropsStore() { return *dropStore; }
 
     float getBuildAmount() const { return buildParam->get() / 100.0f; }
     float getTension() const { return tensionParam->get() / 100.0f; }
@@ -576,6 +607,13 @@ private:
     void evaluateTake (BarTake&);
     void judgeTake (const BarTake&, bool waveChanged, bool displaced = false);
     void applyMixPatches();
+
+    SongSavantSong ssSong;
+    bool loadingSongSavant = false;
+    std::atomic<bool> dropsSaveWanted { false };
+    juce::SharedResourcePointer<km::songsavant::DropsStore> dropStore;
+    juce::String startSongSavantSong (const km::songsavant::Song&, bool withDrums);   // (the loading both share)
+    void startFresh();                                                                // (a new song: no undo into the old one)
 
     std::vector<EditState> undoStack, redoStack;
     EditState committed;

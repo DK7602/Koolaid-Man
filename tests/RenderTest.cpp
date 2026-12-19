@@ -269,12 +269,16 @@ static double tonalShare (const juce::AudioBuffer<float>& b, double sr, const st
     return all > 0.0 ? on / all : -1.0;
 }
 
+int songSavantTests();   // (SongSavantTest.cpp)
+
 int main (int argc, char** argv)
 {
     const juce::File outDir = argc > 1 && juce::String (argv[1]) != "-" ? juce::File (argv[1]) : juce::File();
     const double sr = argc > 2 ? juce::String (argv[2]).getDoubleValue() : 48000.0, bpm = 130.0;
     std::cout << "sample rate " << sr << "\n";
     int failures = 0;
+    if (std::getenv ("KM_SONGSAVANT_ONLY") != nullptr)   // (just these: quick)
+        return songSavantTests() == 0 ? 0 : 1;
 
     auto clip = std::make_shared<ClipData>();
     clip->audio = makeBeat (sr, bpm, 8);
@@ -2777,6 +2781,9 @@ int main (int argc, char** argv)
             ++failures;
         }
     }
+
+    // ---- Song Savant (the Grabber Audio Cloud): on a made-up computer
+    failures += songSavantTests();
 
     std::cout << (failures == 0 ? "ALL TESTS PASSED" : "FAILURES: " + juce::String (failures)) << "\n";
     return failures == 0 ? 0 : 1;

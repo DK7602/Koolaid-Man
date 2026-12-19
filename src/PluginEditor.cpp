@@ -294,6 +294,7 @@ KoolaidEditor::KoolaidEditor (KoolaidProcessor& p) : AudioProcessorEditor (p), p
     {
         askNumber (title, msg, initial, std::move (onOk));
     };
+    transitionView.onSongSavantMenu = [this] (juce::PopupMenu::Options o) { showSongSavantMenu (o); };
     transitionView.onSongChanged = [this]
     {
         if (! proc.getModel().moves.empty()) stack.select (proc.getModel().moves.front().uid);
@@ -1312,10 +1313,17 @@ void KoolaidEditor::showLoadMenu (juce::Component* target)
     menu.addItem (6, "Follow My Mix (keep the song up to date as your DAW plays)", proc.hasMusic(), proc.isFollowingMix());
     menu.addItem (3, "Load Drum / 808 Stem (AUDIO 2)...");
     menu.addSeparator();
+    if (proc.songSavantOffered())
+    {
+        menu.addSeparator();
+        menu.addItem (7, "Song Savant: Sync to Song Savant, or Load my Song Savant drops...");
+    }
+    menu.addSeparator();
     menu.addItem (4, "Clear AUDIO 1", proc.hasMusic());
     menu.addItem (5, "Clear AUDIO 2", proc.getModel().drums != nullptr);
-    menu.showMenuAsync (menuOptionsFor (target), [this] (int r)
+    menu.showMenuAsync (menuOptionsFor (target), [this, target] (int r)
     {
+        if (r == 7) { showSongSavantMenu (menuOptionsFor (target)); return; }
         if (r == 1) chooseFile (0);
         else if (r == 2) { proc.armCapture (! proc.isCaptureArmed()); refreshTransport(); waveform.repaint(); }
         else if (r == 3) chooseFile (1);
@@ -1348,6 +1356,122 @@ void KoolaidEditor::showCaptureMenu()
         else if (r == 2) { proc.setFollowMix (! proc.isFollowingMix()); refreshTransport(); waveform.repaint(); }
         else if (r == 3) { proc.markFollowUpToDate(); refreshTransport(); waveform.repaint(); transitionView.refresh(); }
     });
+}
+
+void KoolaidEditor::showSongSavantMenu (juce::PopupMenu::Options options)
+{
+    namespace sv = km::songsavant;
+    auto bpmText = [] (double b) { return juce::String (b, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd ("."); };
+    const auto& linked = proc.getSongSavantSong();
+    juce::PopupMenu menu;
+    menu.addSectionHeader (linked.active() ? "SONG SAVANT: " + linked.name.toUpperCase() : juce::String ("SONG SAVANT"));
+    for (auto& w : proc.songSavantWarnings())
+        menu.addItem (-1, "! " + w, false);
+
+    const auto songs = sv::isInstalled() ? sv::listSongs() : std::vector<sv::Song>();
+    if (sv::isInstalled())
+    {
+        juce::PopupMenu list;
+        for (int i = 0; i < (int) songs.size() && i < 200; ++i)
+            list.addItem (100 + i, songs[(size_t) i].name + "   (" + juce::String (songs[(size_t) i].bars) + " bars, "
+                          + bpmText (songs[(size_t) i].bpm) + " BPM)", true, songs[(size_t) i].songId == linked.songId);
+        if (songs.empty())
+            menu.addItem (-2, "Sync to Song Savant: no songs yet (save a song in Song Savant first)", false);
+        else
+            menu.addSubMenu ("Sync to Song Savant (the song, its drums and a transition at every section change)", list);
+    }
+    proc.dropsStore().refresh();   // (the cloud, when it's on: what your other computer saved comes down)
+    const auto drops = proc.dropsStore().list();
+    {
+        juce::PopupMenu list;
+        for (int i = 0; i < (int) drops.size() && i < 200; ++i)
+        {
+            const auto& d = drops[(size_t) i];
+            list.addItem (300 + i, d.name + "   (" + juce::String (d.transitions) + (d.transitions == 1 ? " transition" : " transitions")
+                          + (d.computer.isNotEmpty() ? ", saved on " + d.computer : juce::String())
+                          + ", " + juce::Time (d.modified).toString (true, false) + ")");
+        }
+        if (drops.empty())
+            menu.addItem (-3, "Load my Song Savant drops: none saved yet", false);
+        else
+            menu.addSubMenu ("Load my Song Savant drops (placed on the song's section changes)", list);
+    }
+    if (linked.active())
+        menu.addItem (2, "Save my drops for \"" + linked.name + "\" now (saving the project does it too)", proc.hasMusic());
+    menu.addSeparator();
+    menu.addItem (-4, sv::DropsStore::cloudIsOn() ? "The cloud is on: your drops go to your other computer too"
+                                                  : "The cloud is off: your drops stay on this computer (turn it on in Song Savant)", false);
+    menu.addItem (3, "How it works...");
+    menu.showMenuAsync (options, [this, songs, drops] (int r)
+    {
+        if (r >= 100 && r < 100 + (int) songs.size())
+        {
+            const auto song = songs[(size_t) (r - 100)];
+            if (proc.hasMusic() && proc.getSongSavantSong().songId != song.songId)
+            {
+                juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Sync to Song Savant",
+                    "Bring in \"" + song.name + "\" from Song Savant?\n\nIt takes the place of the song and the transitions in this Koolaid Man.",
+                    "BRING IT IN", "CANCEL", this,
+                    juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<KoolaidEditor> (this), song] (int ok)
+                    {
+                        if (ok != 0 && safe != nullptr) safe->syncToSongSavant (song);
+                    }));
+                return;
+            }
+            syncToSongSavant (song);
+        }
+        else if (r >= 300 && r < 300 + (int) drops.size())
+        {
+            bool ok = false;
+            const auto msg = proc.loadSongSavantDrops (drops[(size_t) (r - 300)].songId, ok);
+            if (ok) { setTab (4); transitionView.zoomFit(); }
+            refreshAll();
+            juce::AlertWindow::showMessageBoxAsync (ok ? juce::MessageBoxIconType::InfoIcon : juce::MessageBoxIconType::WarningIcon,
+                                                    "Load my Song Savant drops", msg, "OK", this);
+        }
+        else if (r == 2)
+        {
+            proc.saveSongSavantDrops();
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Song Savant",
+                km::songsavant::DropsStore::cloudIsOn() ? "Saved. Your drops are on their way to the cloud: on your other computer, pick "
+                                                          "SONG SAVANT > Load my Song Savant drops."
+                                                        : "Saved on this computer. Turn the cloud on (in Song Savant) to have them on your other computer too.",
+                "OK", this);
+        }
+        else if (r == 3)
+        {
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Song Savant",
+                "SYNC TO SONG SAVANT brings in a song you made in Song Savant: the song as Song Savant plays it, its drums, its "
+                "tempo and its sections, with a transition at every section change, already the right way (into a chorus, hook or "
+                "drop: UP; out of one: DOWN). The drum moves land on Song Savant's own hits.\n\n"
+                "Build your drops as usual. Saving your project keeps their plan (which moves, where, how they're set), tied to each "
+                "section change, never the audio. With the cloud on (turn it on in Song Savant), it goes to your other computer.\n\n"
+                "AT HOME: put your Song Savant parts in Cubase at bar 1 (same tempo), Koolaid Man on the master before your mastering "
+                "plug-ins, and pick LOAD MY SONG SAVANT DROPS. FOLLOW MY MIX goes on: play the song once to hear your real sounds, "
+                "then once more. If you added a verse at home, the transitions after it move with their section changes.",
+                "OK", this);
+        }
+    });
+}
+
+void KoolaidEditor::syncToSongSavant (const km::songsavant::Song& song)
+{
+    const auto err = proc.syncToSongSavant (song);
+    if (err.isNotEmpty())
+    {
+        refreshAll();
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Sync to Song Savant", err, "OK", this);
+        return;
+    }
+    setTab (4);
+    transitionView.zoomFit();
+    refreshAll();
+    const int n = (int) proc.getTransitions().size();
+    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Sync to Song Savant",
+        "\"" + song.name + "\" is in, with " + juce::String (n) + (n == 1 ? " transition" : " transitions")
+        + " (one at every section change, already the right way).\n\n"
+        "Put the song at bar 1 in Cubase, at " + juce::String (song.bpm, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".")
+        + " BPM. Your drops are kept for this song every time you save the project.", "OK", this);
 }
 
 void KoolaidEditor::chooseFile (int slot)

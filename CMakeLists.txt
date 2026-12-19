@@ -142,6 +142,7 @@ if(KOOLAID_BUILD_TESTS)
     juce_add_console_app(KoolaidTests PRODUCT_NAME "KoolaidTests" NEEDS_CURL TRUE)
     target_sources(KoolaidTests PRIVATE
         tests/RenderTest.cpp
+        tests/SongSavantTest.cpp
         ${KOOLAID_CORE_SOURCES})
     target_include_directories(KoolaidTests PRIVATE src)
     target_compile_definitions(KoolaidTests PRIVATE

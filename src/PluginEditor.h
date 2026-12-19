@@ -139,6 +139,8 @@ private:
     void toggleSync();
     void setTab (int);
     void showCaptureMenu();
+    void showSongSavantMenu (juce::PopupMenu::Options);
+    void syncToSongSavant (const km::songsavant::Song&);
     void askNumber (const juce::String& title, const juce::String& message, const juce::String& initial,
                     std::function<void (const juce::String&)> onOk);
 
