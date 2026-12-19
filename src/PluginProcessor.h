@@ -613,6 +613,9 @@ private:
     std::atomic<bool> dropsSaveWanted { false };
     juce::SharedResourcePointer<km::songsavant::DropsStore> dropStore;
     juce::String startSongSavantSong (const km::songsavant::Song&, bool withDrums);   // (the loading both share)
+    void useSongSavantMap (const km::songsavant::Song&);                              // its tempo, bars, sections, hits
+    mutable bool offered = false;
+    mutable juce::uint32 offeredAt = 0;
     void startFresh();                                                                // (a new song: no undo into the old one)
 
     std::vector<EditState> undoStack, redoStack;

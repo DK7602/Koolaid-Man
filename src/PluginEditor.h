@@ -141,6 +141,7 @@ private:
     void showCaptureMenu();
     void showSongSavantMenu (juce::PopupMenu::Options);
     void syncToSongSavant (const km::songsavant::Song&);
+    void loadSongSavantDrops (const juce::String& songId);
     void askNumber (const juce::String& title, const juce::String& message, const juce::String& initial,
                     std::function<void (const juce::String&)> onOk);
 

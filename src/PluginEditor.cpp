@@ -1423,12 +1423,19 @@ void KoolaidEditor::showSongSavantMenu (juce::PopupMenu::Options options)
         }
         else if (r >= 300 && r < 300 + (int) drops.size())
         {
-            bool ok = false;
-            const auto msg = proc.loadSongSavantDrops (drops[(size_t) (r - 300)].songId, ok);
-            if (ok) { setTab (4); transitionView.zoomFit(); }
-            refreshAll();
-            juce::AlertWindow::showMessageBoxAsync (ok ? juce::MessageBoxIconType::InfoIcon : juce::MessageBoxIconType::WarningIcon,
-                                                    "Load my Song Savant drops", msg, "OK", this);
+            const auto entry = drops[(size_t) (r - 300)];
+            if (proc.hasMusic() && proc.getSongSavantSong().songId != entry.songId)
+            {
+                juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Load my Song Savant drops",
+                    "Load your drops for \"" + entry.name + "\"?\n\nThey take the place of the song and the transitions in this Koolaid Man.",
+                    "LOAD THEM", "CANCEL", this,
+                    juce::ModalCallbackFunction::create ([safe, entry] (int ok)
+                    {
+                        if (ok != 0 && safe != nullptr) safe->loadSongSavantDrops (entry.songId);
+                    }));
+                return;
+            }
+            loadSongSavantDrops (entry.songId);
         }
         else if (r == 2)
         {
@@ -1453,6 +1460,16 @@ void KoolaidEditor::showSongSavantMenu (juce::PopupMenu::Options options)
                 "OK", this);
         }
     });
+}
+
+void KoolaidEditor::loadSongSavantDrops (const juce::String& songId)
+{
+    bool ok = false;
+    const auto msg = proc.loadSongSavantDrops (songId, ok);
+    if (ok) { setTab (4); transitionView.zoomFit(); }
+    refreshAll();
+    juce::AlertWindow::showMessageBoxAsync (ok ? juce::MessageBoxIconType::InfoIcon : juce::MessageBoxIconType::WarningIcon,
+                                            "Load my Song Savant drops", msg, "OK", this);
 }
 
 void KoolaidEditor::syncToSongSavant (const km::songsavant::Song& song)

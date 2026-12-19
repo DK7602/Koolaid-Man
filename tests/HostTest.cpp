@@ -210,6 +210,11 @@ public:
             bool editedRight = false;
             for (auto& t : ts) if (t.id == h.getActiveTransitionId()) editedRight = t.zoneEnd == 144.0 && t.kind == km::TransitionKind::Switch;
             check (editedRight, "the transition you were editing is the one being edited");
+            // again, with the song's own mix in (FOLLOW MY MIX took it in): the mix stays
+            const auto mixHere = h.getModel().music;
+            bool again = false;
+            h.loadSongSavantDrops ("song-0001", again);
+            check (again && h.getModel().music == mixHere && h.getTransitions().size() == 4, "loading the drops again keeps the mix that's there");
             bool okMissing = true;
             const auto none = h.loadSongSavantDrops ("no-such-song", okMissing);
             check (! okMissing && none.isNotEmpty(), "a song with no drops says so");

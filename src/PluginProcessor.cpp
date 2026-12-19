@@ -3928,7 +3928,15 @@ int KoolaidProcessor::addTransitionAtSection (int i)
 //============================================================================== SONG SAVANT
 bool KoolaidProcessor::songSavantOffered() const
 {
-    return ssSong.active() || km::songsavant::isInstalled() || dropStore->any();
+    if (ssSong.active()) return true;
+    // (the screen asks on every repaint: the files are looked at every few seconds at most)
+    const auto now = juce::Time::getMillisecondCounter();
+    if (offeredAt == 0 || now - offeredAt > 3000)
+    {
+        offered = km::songsavant::isInstalled() || dropStore->any();
+        offeredAt = juce::jmax<juce::uint32> (1, now);
+    }
+    return offered;
 }
 
 void KoolaidProcessor::startFresh()
@@ -3958,6 +3966,13 @@ juce::String KoolaidProcessor::startSongSavantSong (const km::songsavant::Song& 
         drumSource = nullptr;   // (at home your mix brings the real drums; the map says where they hit)
         model.drums = nullptr;
     }
+    useSongSavantMap (song);
+    return {};
+}
+
+void KoolaidProcessor::useSongSavantMap (const km::songsavant::Song& song)
+{
+    const juce::ScopedValueSetter<bool> loading (loadingSongSavant, true);
     // the song's tempo and bars, from bar 1
     model.bpm = song.bpm;
     model.tempoChanges.clear();
@@ -3981,7 +3996,7 @@ juce::String KoolaidProcessor::startSongSavantSong (const km::songsavant::Song& 
     ssSong.tsDen = song.tsDen;
     ssSong.bars = song.bars;
     ssSong.sections = song.sections;
-    return {};
+    offeredAt = 0;
 }
 
 juce::String KoolaidProcessor::syncToSongSavant (const km::songsavant::Song& song)
@@ -4033,6 +4048,7 @@ void KoolaidProcessor::saveSongSavantDrops()
 {
     if (! ssSong.active() || model.music == nullptr) return;
     dropStore->put (currentDrops());
+    offeredAt = 0;
 }
 
 juce::String KoolaidProcessor::loadSongSavantDrops (const juce::String& songId, bool& ok)
@@ -4046,12 +4062,15 @@ juce::String KoolaidProcessor::loadSongSavantDrops (const juce::String& songId, 
     juce::StringArray notConnected;
     const int samplesMissing = km::songsavant::findSamples (d, &notConnected);
 
-    // Song Savant's current map of the song (an added verse moves the transitions after it)
+    // Song Savant's current map of the song (an added verse moves the transitions after it). A song already here
+    // for it (your mix, taken in by FOLLOW MY MIX) stays; otherwise Song Savant's sketch of it is the stand-in.
+    const bool keepAudio = model.music != nullptr && ssSong.songId == d.songId;
     km::songsavant::Song song;
     if (auto here = km::songsavant::findSong (d.songId))
     {
         song = *here;
-        if (auto err = startSongSavantSong (song, false); err.isNotEmpty()) return err;
+        if (keepAudio) useSongSavantMap (song);
+        else if (auto err = startSongSavantSong (song, false); err.isNotEmpty()) return err;
     }
     else if (model.music != nullptr)
     {
@@ -4063,20 +4082,9 @@ juce::String KoolaidProcessor::loadSongSavantDrops (const juce::String& songId, 
         song.tsDen = d.tsDen;
         song.bars = d.bars;
         song.sections = d.sections;
-        const juce::ScopedValueSetter<bool> loading (loadingSongSavant, true);
-        model.bpm = song.bpm;
-        model.tempoChanges.clear();
-        model.tsNum = song.tsNum;
-        model.tsDen = song.tsDen;
-        sectionsManual = true;
-        setSections (km::songsavant::sectionsOf (song));
-        ssSong.songId = song.songId;
-        ssSong.name = song.name;
-        ssSong.bpm = song.bpm;
-        ssSong.tsNum = song.tsNum;
-        ssSong.tsDen = song.tsDen;
-        ssSong.bars = song.bars;
-        ssSong.sections = song.sections;
+        const auto hits = model.knownHits;
+        useSongSavantMap (song);
+        model.knownHits = hits;   // (the saved plan has no hits: the ones the song had, if any)
     }
     else
     {
