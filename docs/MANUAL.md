@@ -357,6 +357,7 @@ Click **TRANSITIONS** next to TIMELINE. You see the whole song:
     Undo takes the whole copy back in one step. Copies are separate after that: change one and the others stay as they are. Use COPY TO again to update them.
   - **VARIATION**: the same moves with fresh settings. Keep pressing until it's right; locked moves stay as they are.
   - **DELETE**: removes the transition you're editing (a song keeps at least one).
+  - **SONG SAVANT** (only when Song Savant is on this computer, or you have drops saved from it): bring in a song you made in Song Savant, or load the drops you made for one. See **Working away from home** below.
 
 The **IN AT** and **DROP AT** boxes, the moves stack, the cards, A/B, undo and the Tension knob all work on the transition you're editing. The music view shows the other transitions dimmed and this one's IN part in cyan. Transitions can't overlap: one's OUT starts after the previous one's IN ends.
 
@@ -390,6 +391,40 @@ From the seam on, the song **is** song B: the transition's moves work across the
 
 - **EXPORT > THIS TRANSITION** writes just the transition you're editing: its OUT part, the seam, its IN part and anything ringing on after it, in whole bars. Drop it at the bar the button tells you. **THIS TRANSITION: STEMS** does the same as music + fx.
 - **LAUNCH** (on the Live Pads page, MIDI note **G#1**, or the **Launch Transition** parameter) plays the transition you're editing **from the next bar line** while your DAW runs, then hands back to your track. It's for performing, or for trying a transition on any part of your song.
+
+# Working away from home (Song Savant)
+
+Make a song in **Song Savant** on your laptop, build its drops and transitions in Koolaid Man on the trip, then finish it at home with your real sounds. Song Savant and Koolaid Man work together like this (the **SONG SAVANT** button is at the end of the TRANSITIONS tab's control bar, and in the **DRAG IN AUDIO** menu):
+
+## Sync to Song Savant (on the laptop)
+
+1. In Song Savant, **SAVE SONG**. Song Savant writes the song for Koolaid Man (only when Koolaid Man is on that computer).
+2. In Koolaid Man, click **SONG SAVANT > Sync to Song Savant** and pick the song. Koolaid Man brings in:
+   - **the song** as Song Savant plays it (AUDIO 1) and **its drums on their own** (AUDIO 2),
+   - **its tempo**, starting at bar 1,
+   - **its sections** (the section map is Song Savant's: INTRO, VERSE, CHORUS...),
+   - **a transition at every section change**, already the right way: into a chorus, hook or drop is **UP**, out of one is **DOWN**, otherwise it follows the energy (the same energy is a **SWITCH**).
+   - The drum moves land on **Song Savant's own drum hits**, so nothing needs detecting.
+3. Put your Song Savant parts in Cubase **at bar 1**, at the song's tempo. If Cubase's tempo isn't the song's, or the song doesn't start at bar 1, Koolaid Man says so plainly in yellow (top left of the TRANSITIONS tab, and in the SONG SAVANT menu).
+4. Build your drops and transitions as usual. Delete the ones you don't want, change their kind, add more.
+
+**Saving your project keeps the plan** for that song: which transitions, where, their moves, their timeline and settings. Never the audio. Each transition is tied to **its section change** (for example "the second VERSE > CHORUS"), not just a bar number. **SONG SAVANT > Save my drops now** does it straight away.
+
+## The cloud
+
+If you turned on the **Grabber Audio Cloud** (in Song Savant: it's one code for all your Grabber Audio apps), your plans go to the cloud and come down on your other computer. With the cloud off, they stay on this computer. Nothing about the cloud happens until you turn it on.
+
+## Load my Song Savant drops (at home)
+
+1. Drag your Song Savant parts into Cubase **at bar 1** (same tempo).
+2. Put Koolaid Man on the master, **before your mastering plug-ins**.
+3. Click **SONG SAVANT > Load my Song Savant drops** and pick the song.
+4. Koolaid Man places every transition on **its section change in Song Savant's current map of the song**. Added a verse at home? The transitions after it move with their section changes. A transition whose section change isn't in the song any more goes on the same bar as before (Koolaid Man tells you).
+5. **FOLLOW MY MIX** goes on. **Play the song once** to hear your real sounds (until then Koolaid Man has Song Savant's sketch of the song as a stand-in), **then once more**: every transition is rebuilt on your real mix.
+
+Expect a quick listen-and-tweak pass: moves sound different on real sounds, but the structure is done.
+
+**Your own Impact, Sub Boom, Riser and Reverse Crash samples** are remembered by **their drive**, not its letter: on your SanDisk drive they're found whether Windows calls it E: or D:. If a sample isn't there (the drive isn't plugged in), the built-in sound plays instead and Koolaid Man tells you.
 
 # Live Pads (Page 5)
 

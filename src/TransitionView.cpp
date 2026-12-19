@@ -59,18 +59,18 @@ void TransitionView::layoutControls()
     const float y = controlsTop;
     float x = 28.0f;
     auto take = [&] (float w) { juce::Rectangle<float> r (x, y, w, controlsH); x += w + 8.0f; return r; };
-    controls[addBtn] = take (160.0f);
-    controls[prevBtn] = take (34.0f);
-    controls[infoBox] = take (214.0f);
-    controls[nextBtn] = take (34.0f);
-    controls[kindBox] = take (138.0f);
-    controls[inBox] = take (126.0f);
-    controls[templatesBtn] = take (134.0f);
-    controls[copyBtn] = take (110.0f);
-    controls[variationBtn] = take (108.0f);
-    controls[sectionsBtn] = take (132.0f);
-    controls[deleteBtn] = take (80.0f);
-    controls[songSavantBtn] = { 28.0f, 4.0f, 132.0f, 19.0f };
+    controls[addBtn] = take (122.0f);
+    controls[prevBtn] = take (30.0f);
+    controls[infoBox] = take (178.0f);
+    controls[nextBtn] = take (30.0f);
+    controls[kindBox] = take (114.0f);
+    controls[inBox] = take (106.0f);
+    controls[templatesBtn] = take (110.0f);
+    controls[copyBtn] = take (94.0f);
+    controls[variationBtn] = take (92.0f);
+    controls[sectionsBtn] = take (112.0f);
+    controls[deleteBtn] = take (68.0f);
+    controls[songSavantBtn] = take (juce::jmin (170.0f, (float) getWidth() - 26.0f - x));   // (only when it's offered)
 }
 
 juce::Rectangle<float> TransitionView::displayArea() const { return { 2.0f, 5.0f, (float) getWidth() - 4.0f, (float) getHeight() - 7.0f }; }
@@ -256,7 +256,7 @@ void TransitionView::paint (juce::Graphics& g)
         drawShadowText (g, "TRANSITIONS", bg.withTrimmedBottom (70.0f).withTrimmedTop (16.0f), sk.heavyItalic (32.0f),
                         juce::Justification::centred, col::lavender);
         drawShadowText (g, proc.songSavantOffered()
-                               ? "Capture or drag in your song first, or pick SONG SAVANT (top left) to bring in a song you made there."
+                               ? "Capture or drag in your song first, or pick SONG SAVANT (bottom right) to bring in a song you made there."
                                : "Capture or drag in your song first: Koolaid Man finds its parts, then you put a transition on any line between them.",
                         bg.withTrimmedTop (86.0f), sk.semibold (18.0f), juce::Justification::centredTop, col::textDim);
         paintSongSavant (g);
@@ -1016,43 +1016,39 @@ void TransitionView::showInMenu()
 
 void TransitionView::paintSongSavant (juce::Graphics& g)
 {
-    // SONG SAVANT (top left): its menu, and plain warnings for a song from it
+    // SONG SAVANT (the end of the control bar): its menu; plain warnings for a song from it (top left)
     if (! proc.songSavantOffered()) return;
     const auto& sk = Skin::get();
     const auto r = controls[songSavantBtn];
     const bool linked = proc.getSongSavantSong().active();
+    const auto warnings = proc.songSavantWarnings (true);
     const bool h = hover.kind == Hit::control && hover.index == songSavantBtn;
-    g.setColour (juce::Colour (0xff0b0a10).withAlpha (0.88f));
-    g.fillRoundedRectangle (r, 9.0f);
-    if (h) { g.setColour (col::lavender.withAlpha (0.25f)); g.fillRoundedRectangle (r, 9.0f); }
-    const auto c = linked ? col::cyan : col::lavender;
+    const auto c = ! warnings.isEmpty() ? col::yellow : (linked ? col::cyan : col::lavender);
+    g.setColour (h ? c.withAlpha (0.3f) : c.withAlpha (0.14f));
+    g.fillRoundedRectangle (r, 7.0f);
     g.setColour (c.withAlpha (0.85f));
-    g.drawRoundedRectangle (r.reduced (0.5f), 9.0f, 1.0f);
-    g.setFont (sk.bold (14.0f));
-    g.setColour (c);
-    g.drawText ("SONG SAVANT  v", r, juce::Justification::centred);
+    g.drawRoundedRectangle (r.reduced (0.5f), 7.0f, 1.2f);
+    drawShadowText (g, juce::String (warnings.isEmpty() ? "" : "! ") + "SONG SAVANT  v", r.reduced (6.0f, 0.0f), sk.bold (15.5f),
+                    juce::Justification::centred, col::text, col::shadow);
+    if (warnings.isEmpty()) return;
 
-    float x = r.getRight() + 8.0f;
-    auto chip = [&] (const juce::String& text, juce::Colour col)
+    float x = songArea().getX() + 2.0f;
+    for (auto& w : warnings)
     {
         const auto f = sk.bold (14.0f);
-        const float w = juce::jmin (juce::GlyphArrangement::getStringWidth (f, text) + 18.0f, songArea().getRight() - 340.0f - x);
-        if (w < 60.0f) return;
-        const juce::Rectangle<float> cr (x, r.getY() + 0.5f, w, 18.0f);
-        g.setColour (juce::Colour (0xff0b0a10).withAlpha (0.88f));
+        const auto text = "! " + w;
+        const float wd = juce::jmin (juce::GlyphArrangement::getStringWidth (f, text) + 18.0f, songArea().getRight() - 340.0f - x);
+        if (wd < 60.0f) break;
+        const juce::Rectangle<float> cr (x, 5.0f, wd, 18.0f);
+        g.setColour (juce::Colour (0xff0b0a10).withAlpha (0.92f));
         g.fillRoundedRectangle (cr, 9.0f);
-        g.setColour (col.withAlpha (0.8f));
+        g.setColour (col::yellow.withAlpha (0.85f));
         g.drawRoundedRectangle (cr.reduced (0.5f), 9.0f, 1.0f);
         g.setFont (f);
-        g.setColour (col);
+        g.setColour (col::yellow);
         g.drawFittedText (text, cr.reduced (8.0f, 0.0f).toNearestInt(), juce::Justification::centred, 1, 0.8f);
         x = cr.getRight() + 6.0f;
-    };
-    const auto warnings = proc.songSavantWarnings (true);
-    if (! warnings.isEmpty())
-        for (auto& w : warnings) chip ("! " + w, col::yellow);
-    else if (linked)
-        chip (proc.getSongSavantSong().name.toUpperCase(), col::cyan);
+    }
 }
 
 void TransitionView::showSectionsMenu()

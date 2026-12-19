@@ -14,6 +14,11 @@
 #include "PluginEditor.h"
 #include "DiagLog.h"
 
+// (SongSavantTest.cpp: a made-up computer, and songs the way Song Savant writes them)
+juce::File setUpMadeUpComputer();
+juce::File writeSongSavantSong (const juce::var& map, double seconds);
+juce::var songSavantMap (const juce::String& songId, const juce::String& name, double bpm, bool withAddedVerse);
+
 namespace
 {
     int failures = 0;
@@ -70,14 +75,147 @@ public:
 
     void run (const juce::StringArray& args)
     {
-        if (args.size() > 0 && args[0] != "-") testVst3 (juce::File (args[0]));
+        // never the real shared folder or Documents (the VST3 loaded here reads the same setting)
+        const auto madeUp = setUpMadeUpComputer();
+        if (args.size() > 0 && args[0] != "-")
+        {
+            testVst3 (juce::File (args[0]));
+            check (ga::isInstalled (ga::apps::koolaidMan), "the plug-in tells the other Grabber Audio apps it's on this computer");
+        }
+        testSongSavant();
         if (args.size() > 1) testProcessor (juce::File::getCurrentWorkingDirectory().getChildFile (args[1]));
+        madeUp.deleteRecursively();
         std::cout << (failures == 0 ? "HOST TESTS PASSED" : "HOST TEST FAILURES: " + juce::String (failures)) << std::endl;
         // nested dispatch loops can leave the Linux message loop waiting; exit directly
         std::_Exit (failures == 0 ? 0 : 1);
     }
 
     //==========================================================================
+    // SYNC TO SONG SAVANT, the drop plan saved with the project, LOAD MY SONG SAVANT DROPS at home (an added verse)
+    void testSongSavant()
+    {
+        std::cout << "Song Savant (Grabber Audio Cloud) test\n";
+        const double sr = 48000.0;
+        {
+            KoolaidProcessor p;
+            check (! p.songSavantOffered(), "SONG SAVANT isn't offered without Song Savant on this computer");
+        }
+        const auto ssApp = ga::sharedFolder().getSiblingFile ("Programs").getChildFile ("Song Savant.exe");
+        ssApp.getParentDirectory().createDirectory();
+        ssApp.create();
+        ga::markInstalled (ga::apps::songSavant, "1.24.0", ga::Format::standalone, ssApp);
+        writeSongSavantSong (songSavantMap ("song-0001", "Back Roads", 92.0, false), 40 * 4 * 60.0 / 92.0 + 1.0);
+        const auto songs = km::songsavant::listSongs();
+        check (songs.size() == 1, "Song Savant's song listed");
+        if (songs.empty()) return;
+
+        juce::MemoryBlock saved;
+        {
+            KoolaidProcessor p;
+            p.setRateAndBufferSizeDetails (sr, 512);
+            p.prepareToPlay (sr, 512);
+            check (p.songSavantOffered(), "SONG SAVANT offered with Song Savant on this computer");
+            const auto err = p.syncToSongSavant (songs.front());
+            check (err.isEmpty(), "Sync to Song Savant " + err);
+            waitForRender (p);
+            const auto& m = p.getModel();
+            const auto ts = p.getTransitions();
+            const auto secs = p.getSections();
+            check (m.music != nullptr && m.drums != nullptr && m.bpm == 92.0 && m.clipStartBar == 1 && m.knownHits != nullptr,
+                   "the song (AUDIO 1), its drums (AUDIO 2), its tempo, from bar 1");
+            check (secs.size() == 6 && secs[2].name == "CHORUS" && secs[2].start == 48.0, "Song Savant's sections are the section map");
+            bool kinds = ts.size() == 5;
+            const km::TransitionKind want[] = { km::TransitionKind::Up, km::TransitionKind::Up, km::TransitionKind::Down,
+                                               km::TransitionKind::Up, km::TransitionKind::Down };
+            for (size_t i = 0; kinds && i < ts.size(); ++i) kinds = ts[i].kind == want[i] && ts[i].zoneEnd == secs[i + 1].start;
+            check (kinds, "a transition at every section change, the right way (" + juce::String ((int) ts.size()) + ")");
+            const auto a = p.getAnalysis();
+            check (a != nullptr && a->snare.onsets.size() == 80 && a->hats.onsets.size() == 320, "the drum moves use Song Savant's hits");
+            check (p.songSavantWarnings().isEmpty(), "no warnings for a song at bar 1 (the DAW's tempo not known yet)");
+            p.getModel().clipStartBar = 3;
+            check (p.songSavantWarnings().size() == 1 && p.songSavantWarnings()[0].contains ("bar 1"), "a warning when the song isn't at bar 1");
+            p.getModel().clipStartBar = 1;
+            {
+                // the DAW plays at another tempo
+                FakePlayHead ph;
+                ph.set (0.0, false, 120.0, 0);
+                p.setPlayHead (&ph);
+                juce::AudioBuffer<float> b (2, 512);
+                juce::MidiBuffer midi;
+                b.clear();
+                p.processBlock (b, midi);
+                const auto w = p.songSavantWarnings (true);
+                check (w.size() == 1 && w[0].contains ("92"), "a warning when Cubase's tempo isn't the song's (" + w.joinIntoString ("; ") + ")");
+                ph.set (0.0, false, 92.0, 0);
+                p.processBlock (b, midi);
+                check (p.songSavantWarnings().isEmpty(), "no warning once Cubase's tempo is the song's");
+                p.setPlayHead (nullptr);
+            }
+
+            // saving the project keeps the plan; an edit changes it
+            check (! p.dropsStore().get ("song-0001").has_value(), "a plan kept before anything was saved");
+            p.getStateInformation (saved);
+            auto plan = p.dropsStore().get ("song-0001");
+            check (plan.has_value() && plan->transitions.size() == 5 && plan->bpm == 92.0, "saving the project keeps the drop plan");
+            p.removeTransition (ts[0].id);                       // no transition into the first verse
+            p.selectTransition (p.getTransitions()[2].id);       // the second verse > chorus
+            p.setTransitionKind (km::TransitionKind::Switch, false);
+            p.getStateInformation (saved);
+            plan = p.dropsStore().get ("song-0001");
+            check (plan.has_value() && plan->transitions.size() == 4 && plan->transitions[plan->edited].transition.kind == km::TransitionKind::Switch
+                   && plan->transitions[plan->edited].anchor.occurrence == 2, "an edit changes the saved plan");
+            check (p.dropsStore().list().size() == 1, "one plan per song");
+
+            // ED: the TRANSITIONS tab with a song from Song Savant (KM_SHOTS=<folder> keeps the picture)
+            std::unique_ptr<KoolaidEditor> ed (dynamic_cast<KoolaidEditor*> (p.createEditor()));
+            if (ed != nullptr)
+            {
+                ed->showTab (4);
+                auto shot = ed->snapshot (1.0f);
+                check (shot.isValid(), "the TRANSITIONS tab with a song from Song Savant");
+                if (auto* dir = std::getenv ("KM_SHOTS"))
+                {
+                    juce::PNGImageFormat png;
+                    auto f = juce::File (dir).getChildFile ("songsavant-transitions.png");
+                    f.deleteFile();
+                    if (auto os = f.createOutputStream()) png.writeImageToStream (shot, *os);
+                }
+                ed.reset();
+            }
+        }
+        {
+            KoolaidProcessor q;
+            q.setRateAndBufferSizeDetails (sr, 512);
+            q.prepareToPlay (sr, 512);
+            q.setStateInformation (saved.getData(), (int) saved.getSize());
+            check (q.getSongSavantSong().songId == "song-0001" && q.getSongSavantSong().bpm == 92.0 && q.getSongSavantSong().sections.size() == 6
+                   && q.getModel().knownHits != nullptr && q.getTransitions().size() == 4, "a song from Song Savant comes back with the project");
+        }
+
+        // at home: Song Savant's song has an added verse; the drops land on their section changes
+        writeSongSavantSong (songSavantMap ("song-0001", "Back Roads", 92.0, true), 48 * 4 * 60.0 / 92.0 + 1.0);
+        {
+            KoolaidProcessor h;
+            h.setRateAndBufferSizeDetails (sr, 512);
+            h.prepareToPlay (sr, 512);
+            bool ok = false;
+            const auto msg = h.loadSongSavantDrops ("song-0001", ok);
+            const auto ts = h.getTransitions();
+            std::vector<double> seams;
+            for (auto& t : ts) seams.push_back (t.zoneEnd);
+            check (ok && msg.contains ("play the song once") && h.isFollowingMix(), "Load my Song Savant drops: FOLLOW MY MIX on, play it twice (" + msg + ")");
+            check (seams == std::vector<double> { 48.0, 80.0, 144.0, 176.0 }, "the drops placed on their section changes after the added verse");
+            check (h.getModel().music != nullptr && h.getModel().drums == nullptr && h.getSections().size() == 7 && h.getModel().knownHits != nullptr,
+                   "the sketch song as a stand-in, Song Savant's current map and hits");
+            bool editedRight = false;
+            for (auto& t : ts) if (t.id == h.getActiveTransitionId()) editedRight = t.zoneEnd == 144.0 && t.kind == km::TransitionKind::Switch;
+            check (editedRight, "the transition you were editing is the one being edited");
+            bool okMissing = true;
+            const auto none = h.loadSongSavantDrops ("no-such-song", okMissing);
+            check (! okMissing && none.isNotEmpty(), "a song with no drops says so");
+        }
+    }
+
     void testVst3 (const juce::File& bundle)
     {
         std::cout << "VST3 hosting test: " << bundle.getFullPathName() << "\n";

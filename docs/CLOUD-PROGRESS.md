@@ -33,15 +33,25 @@ What the plan asks of Koolaid Man (Part 2):
         transitions it offers, the drum hits, anchors (making them, placing them on a newer map), the `km.drops` text
         (write and read, own samples by the drive rule), the cloud copy (`ga::Sync ("km", ...)`, only when it's on)
 - [x] 4. The engine: the drum moves use the map's hits (no detection) for a song from Song Savant
-- [ ] 5. The plug-in: Sync to Song Savant (loads the song, the drums, the tempo, the map, a transition at every section
+- [x] 5. The plug-in: Sync to Song Savant (loads the song, the drums, the tempo, the map, a transition at every section
         change), saving puts `km.drops`, Load my Song Savant drops (placed by anchor, CAPTURE + FOLLOW MY MIX), the
         warnings (Cubase's tempo, bar 1), saved with the project
-- [ ] 6. The screen: the SONG SAVANT menu in the TRANSITIONS tab (only when Song Savant is installed or drops are there),
+- [x] 6. The screen: the SONG SAVANT menu in the TRANSITIONS tab (only when Song Savant is installed or drops are there),
         the messages, screenshots looked at
-- [ ] 7. Tests: a made-up `For Koolaid Man` and shared folder; not offered without Song Savant; the map read; a
+- [x] 7. Tests: a made-up `For Koolaid Man` and shared folder; not offered without Song Savant; the map read; a
         transition at every section change, the right way; the hits used; anchors survive an added verse; `km.drops`
         round trip; own samples by drive; nothing sent while the cloud is off
 - [ ] 8. Release: Manual "Working away from home", CI green, the Windows installer link to the owner
 
 ## Notes for whoever carries on
 - Build and test: see `CLAUDE.md`.
+- Where things are: `src/SongSavantLink.*` (no UI), `KoolaidProcessor::syncToSongSavant / loadSongSavantDrops /
+  currentDrops / saveSongSavantDrops / songSavantWarnings` (src/PluginProcessor.cpp, end of file), the SONG SAVANT button
+  (`TransitionView::songSavantBtn`, the end of the control bar) and its menu (`KoolaidEditor::showSongSavantMenu`).
+- Tests: `tests/SongSavantTest.cpp` (in KoolaidTests; `KM_SONGSAVANT_ONLY=1` runs just them) and `testSongSavant` in
+  `tests/HostTest.cpp` (`KoolaidHostTest -` runs just that; `KM_SHOTS=<folder>` keeps a picture of the TRANSITIONS tab).
+  Both run on a made-up computer (`setUpMadeUpComputer`): never the real Documents or shared folder.
+- Saving the project (getStateInformation) puts the plan (`DropsStore::put`, skipped when unchanged). The plan is kept in
+  `ga::Sync`'s copy on this computer even with the cloud off (no network); the cloud gets it only once it's turned on.
+- At home, Song Savant's current map comes from `For Koolaid Man` (Song Savant writes it for songs the cloud brings).
+  When it isn't there but a song is loaded, the plan's own map and bars are used on the loaded song.
