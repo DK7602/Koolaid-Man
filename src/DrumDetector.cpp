@@ -526,4 +526,24 @@ juce::AudioBuffer<float> synthHat (double sr, bool open)
     return b;
 }
 
+void useKnownHits (DrumAnalysis& a, const KnownHits& k, const DropModel& song, double sampleRate)
+{
+    auto put = [&] (DrumHits& h, std::initializer_list<const std::vector<double>*> lists)
+    {
+        std::vector<juce::int64> on;
+        for (auto* l : lists)
+            for (double b : *l)
+                if (std::isfinite (b) && b >= 0.0)
+                    on.push_back ((juce::int64) std::llround (song.beatToSample (b, sampleRate)));
+        std::sort (on.begin(), on.end());
+        on.erase (std::unique (on.begin(), on.end()), on.end());
+        h.onsets = std::move (on);
+        h.found = ! h.onsets.empty();
+        h.confidence = h.found ? 1.0f : 0.0f;
+    };
+    put (a.snare, { &k.snare });
+    put (a.bass, { &k.kick, &k.bass808 });
+    put (a.hats, { &k.hat });
+}
+
 } // namespace km

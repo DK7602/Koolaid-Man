@@ -289,6 +289,18 @@ juce::String sectionDisplayName (const Section&);
 /** What a transition from one section to the next most likely is (by the energy change). */
 TransitionKind suggestTransitionKind (const Section& from, const Section& to);
 
+/** Drum hits known in advance (a song from Song Savant: its map says where every hit is), in
+    quarter-note beats from the clip's start. The drum moves use them instead of the detector's. */
+struct KnownHits
+{
+    std::vector<double> kick, snare, hat, bass808;
+    bool empty() const noexcept { return kick.empty() && snare.empty() && hat.empty() && bass808.empty(); }
+    bool operator== (const KnownHits& o) const { return kick == o.kick && snare == o.snare && hat == o.hat && bass808 == o.bass808; }
+    juce::String toText() const;                    // saved with the project
+    static std::shared_ptr<const KnownHits> fromText (const juce::String&);
+};
+using KnownHitsPtr = std::shared_ptr<const KnownHits>;
+
 struct DrumAnalysis
 {
     DrumHits snare, bass, hats;
@@ -498,6 +510,7 @@ struct DropModel
     SongB songB;
 
     float sens808 = 0.55f, sensHats = 0.55f, sensSnare = 0.55f;
+    KnownHitsPtr knownHits;      // a song from Song Savant: where its drums hit (no detection)
     int keyMode = -1;            // -1 auto (detected), -2 off (don't tune), 0..23 = tonic + 12 * minor
 
     // Tension macro: how linked moves come in across the build (curve over the zone)

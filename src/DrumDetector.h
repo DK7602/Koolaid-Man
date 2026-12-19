@@ -16,6 +16,10 @@ DrumAnalysis analyseDrums (const juce::AudioBuffer<float>& audio, double sampleR
                            float sensSnare, float sens808, float sensHats,
                            const std::vector<TempoChange>* tempoChanges = nullptr);
 
+/** A song whose hits are known (Song Savant's map): the hits found are replaced by these (the
+    one-shots found are kept). 'song' gives the tempo map; sampleRate is the analysed clip's. */
+void useKnownHits (DrumAnalysis&, const KnownHits&, const DropModel& song, double sampleRate);
+
 /** Fallback one-shots used when a drum was not found. */
 juce::AudioBuffer<float> synthSnare (double sampleRate);
 juce::AudioBuffer<float> synthHat (double sampleRate, bool open);

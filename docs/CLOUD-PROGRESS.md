@@ -25,14 +25,14 @@ What the plan asks of Koolaid Man (Part 2):
   the computer). The sync code is like a password: never log it or put it in a file name.
 
 - [x] 0. This checklist, and `CLAUDE.md` pointing at it
-- [ ] 1. The module in the build: a copy of `grabber_cloud` in `ThirdParty/grabber_cloud` (from grabber-audio-cloud
+- [x] 1. The module in the build: a copy of `grabber_cloud` in `ThirdParty/grabber_cloud` (from grabber-audio-cloud
         `client/grabber_cloud`), linked into the plug-in and the test programs; curl on Linux (CMake + build.yml); the
         tests use a made-up shared folder (`GRABBER_AUDIO_TEST_FOLDER`) so they never touch the real one
 - [ ] 2. "Only what you have": `ga::markInstalled ("km", ...)` when the plug-in or the app starts
 - [ ] 3. `src/SongSavantLink.*` (no UI): reading `For Koolaid Man` (the list of songs, `map.json`), the sections and the
         transitions it offers, the drum hits, anchors (making them, placing them on a newer map), the `km.drops` text
         (write and read, own samples by the drive rule), the cloud copy (`ga::Sync ("km", ...)`, only when it's on)
-- [ ] 4. The engine: the drum moves use the map's hits (no detection) for a song from Song Savant
+- [x] 4. The engine: the drum moves use the map's hits (no detection) for a song from Song Savant
 - [ ] 5. The plug-in: Sync to Song Savant (loads the song, the drums, the tempo, the map, a transition at every section
         change), saving puts `km.drops`, Load my Song Savant drops (placed by anchor, CAPTURE + FOLLOW MY MIX), the
         warnings (Cubase's tempo, bar 1), saved with the project

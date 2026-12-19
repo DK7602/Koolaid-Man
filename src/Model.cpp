@@ -1203,4 +1203,34 @@ bool Transition::operator== (const Transition& o) const
         && moves == o.moves && tension == o.tension;
 }
 
+juce::String KnownHits::toText() const
+{
+    // "k:1,1.5,2|s:...|h:...|b:..." (beats, to a thousandth)
+    juce::StringArray parts;
+    for (auto [tag, list] : { std::pair<const char*, const std::vector<double>*> { "k", &kick }, { "s", &snare }, { "h", &hat }, { "b", &bass808 } })
+    {
+        juce::StringArray beats;
+        for (double b : *list) beats.add (juce::String (b, 3).trimCharactersAtEnd ("0").trimCharactersAtEnd ("."));
+        parts.add (juce::String (tag) + ":" + beats.joinIntoString (","));
+    }
+    return parts.joinIntoString ("|");
+}
+
+std::shared_ptr<const KnownHits> KnownHits::fromText (const juce::String& text)
+{
+    if (text.isEmpty()) return nullptr;
+    auto h = std::make_shared<KnownHits>();
+    for (auto& part : juce::StringArray::fromTokens (text, "|", {}))
+    {
+        const auto tag = part.upToFirstOccurrenceOf (":", false, false);
+        std::vector<double>* list = tag == "k" ? &h->kick : tag == "s" ? &h->snare : tag == "h" ? &h->hat : tag == "b" ? &h->bass808 : nullptr;
+        if (list == nullptr) continue;
+        for (auto& b : juce::StringArray::fromTokens (part.fromFirstOccurrenceOf (":", false, false), ",", {}))
+            if (b.isNotEmpty())
+                if (const double v = b.getDoubleValue(); std::isfinite (v) && v >= 0.0 && v < 1.0e6) list->push_back (v);
+    }
+    if (h->empty()) return nullptr;
+    return h;
+}
+
 } // namespace km

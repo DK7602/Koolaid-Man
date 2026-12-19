@@ -98,7 +98,7 @@ jobs:
       # don't need Ubuntu's package servers at all; when they do, several mirrors are tried in turn.
       - name: Package cache key
         id: aptkey
-        run: echo "key=apt-debs-v2-${ImageOS:-ubuntu24}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+        run: echo "key=apt-debs-v3-${ImageOS:-ubuntu24}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
       - name: Restore cached packages
         id: aptcache
         uses: actions/cache/restore@v4
@@ -108,7 +108,7 @@ jobs:
       - name: Install dependencies
         timeout-minutes: 30
         run: |
-          PKGS="libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev libxcomposite-dev libfreetype-dev libfontconfig1-dev libgl1-mesa-dev xvfb ninja-build"
+          PKGS="libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev libxcomposite-dev libfreetype-dev libfontconfig1-dev libgl1-mesa-dev libcurl4-openssl-dev xvfb ninja-build"
           mkdir -p ~/apt-debs/partial
           # downloads go to (and are read from) the cached folder
           APT="-o Dir::Cache::Archives=$HOME/apt-debs -o APT::Keep-Downloaded-Packages=true -o Binary::apt-get::APT::Keep-Downloaded-Packages=true -o APT::Sandbox::User=root"

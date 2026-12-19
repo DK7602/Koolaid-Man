@@ -2808,6 +2808,8 @@ juce::Array<juce::File> KoolaidProcessor::exportAudio (juce::String& error)
         auto a = std::make_shared<DrumAnalysis> (analyseDrums (srcClip->audio, srcClip->sampleRate, model.samplesPerBeat (srcClip->sampleRate),
                                                                model.beatsPerBar(), model.sensSnare, model.sens808, model.sensHats,
                                                                &model.tempoChanges));
+        if (model.knownHits != nullptr)
+            useKnownHits (*a, *model.knownHits, model, srcClip->sampleRate);
         a->key = detectKey (model.music->audio, model.music->sampleRate);
         a->sections = detectSections (model.music->audio, model.music->sampleRate, model.samplesPerBeat (model.music->sampleRate),
                                       model.beatsPerBar(), a.get(), &model.tempoChanges);

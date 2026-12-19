@@ -1106,6 +1106,7 @@ void RenderThread::run()
             key.s1 = job->sensSnare; key.s2 = job->sens808; key.s3 = job->sensHats;
             key.bpm = job->bpm; key.bpb = job->beatsPerBar(); key.req = job->analysisRequest;
             key.tempoChanges = job->tempoChanges;
+            key.hits = job->knownHits;
 
             bool needs;
             {
@@ -1123,6 +1124,8 @@ void RenderThread::run()
                                                                       job->beatsPerBar(), job->sensSnare, job->sens808, job->sensHats,
                                                                       &job->tempoChanges));
                     a->fromDrumStem = job->drums != nullptr;
+                    if (job->knownHits != nullptr)
+                        useKnownHits (*a, *job->knownHits, *job, src->sampleRate);
                     if (job->music != nullptr)
                     {
                         a->key = detectKey (job->music->audio, job->music->sampleRate);   // key always from the music

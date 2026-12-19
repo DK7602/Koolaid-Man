@@ -36,6 +36,9 @@ FetchContent_Declare(signalsmith-stretch
     GIT_SHALLOW    TRUE)
 FetchContent_MakeAvailable(signalsmith-stretch)
 
+# The Grabber Audio Cloud's shared piece (a copy: ThirdParty/grabber_cloud/README.md)
+juce_add_module(${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/grabber_cloud)
+
 option(KOOLAID_BUILD_TESTS "Build the offline render test + UI snapshot tools" OFF)
 
 # ---------------------------------------------------------------------------
@@ -78,7 +81,8 @@ juce_add_plugin(KoolaidMan
     VST3_CATEGORIES             Fx Tools
     AU_MAIN_TYPE                kAudioUnitType_MusicEffect
     MICROPHONE_PERMISSION_ENABLED TRUE
-    MICROPHONE_PERMISSION_TEXT  "Koolaid Man's standalone app can capture audio from your input.")
+    MICROPHONE_PERMISSION_TEXT  "Koolaid Man's standalone app can capture audio from your input."
+    NEEDS_CURL                  TRUE)   # the Grabber Audio Cloud (Linux)
 
 set(KOOLAID_CORE_SOURCES
     src/Model.cpp
@@ -92,7 +96,8 @@ set(KOOLAID_CORE_SOURCES
     src/DiagLog.cpp
     src/Presets.cpp
     src/LiveEngine.cpp
-    src/MixCompare.cpp)
+    src/MixCompare.cpp
+    src/SongSavantLink.cpp)
 
 target_sources(KoolaidMan PRIVATE
     ${KOOLAID_CORE_SOURCES}
@@ -110,7 +115,7 @@ target_include_directories(KoolaidMan PRIVATE src)
 
 target_compile_definitions(KoolaidMan PUBLIC
     JUCE_WEB_BROWSER=0
-    JUCE_USE_CURL=0
+    JUCE_USE_CURL=1   # (Linux only: the Grabber Audio Cloud over https)
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_DISPLAY_SPLASH_SCREEN=0
     JUCE_USE_FLAC=1
@@ -122,6 +127,7 @@ target_link_libraries(KoolaidMan
     PRIVATE
         KoolaidResources
         signalsmith-stretch
+        grabber_cloud
         juce::juce_audio_utils
         juce::juce_audio_formats
         juce::juce_dsp
@@ -133,16 +139,16 @@ target_link_libraries(KoolaidMan
 # Optional: headless tests (DSP render test and UI snapshot)
 # ---------------------------------------------------------------------------
 if(KOOLAID_BUILD_TESTS)
-    juce_add_console_app(KoolaidTests PRODUCT_NAME "KoolaidTests")
+    juce_add_console_app(KoolaidTests PRODUCT_NAME "KoolaidTests" NEEDS_CURL TRUE)
     target_sources(KoolaidTests PRIVATE
         tests/RenderTest.cpp
         ${KOOLAID_CORE_SOURCES})
     target_include_directories(KoolaidTests PRIVATE src)
     target_compile_definitions(KoolaidTests PRIVATE
-        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1)
+        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=1 JUCE_USE_FLAC=1)
     target_link_libraries(KoolaidTests PRIVATE
         juce::juce_audio_formats juce::juce_dsp juce::juce_audio_basics juce::juce_data_structures signalsmith-stretch
-        juce::juce_recommended_config_flags)
+        grabber_cloud juce::juce_recommended_config_flags)
 
     set(KOOLAID_UI_SOURCES
         src/PluginProcessor.cpp
@@ -156,13 +162,13 @@ if(KOOLAID_BUILD_TESTS)
         src/TransitionView.cpp)
 
     foreach(tool KoolaidSnapshot KoolaidHostTest)
-        juce_add_gui_app(${tool} PRODUCT_NAME "${tool}")
+        juce_add_gui_app(${tool} PRODUCT_NAME "${tool}" NEEDS_CURL TRUE)
         target_include_directories(${tool} PRIVATE src)
         target_compile_definitions(${tool} PRIVATE
-            JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1 JUCE_MODAL_LOOPS_PERMITTED=1
+            JUCE_WEB_BROWSER=0 JUCE_USE_CURL=1 JUCE_USE_FLAC=1 JUCE_MODAL_LOOPS_PERMITTED=1
             JucePlugin_Name="Koolaid Man" JucePlugin_VersionString="${PROJECT_VERSION}")
         target_link_libraries(${tool} PRIVATE
-            KoolaidResources signalsmith-stretch
+            KoolaidResources signalsmith-stretch grabber_cloud
             juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp
             juce::juce_recommended_config_flags)
     endforeach()
