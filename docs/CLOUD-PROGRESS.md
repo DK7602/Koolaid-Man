@@ -41,9 +41,11 @@ What the plan asks of Koolaid Man (Part 2):
 - [x] 7. Tests: a made-up `For Koolaid Man` and shared folder; not offered without Song Savant; the map read; a
         transition at every section change, the right way; the hits used; anchors survive an added verse; `km.drops`
         round trip; own samples by drive; nothing sent while the cloud is off
-- [ ] 8. Release: Manual "Working away from home", CI green, the Windows installer link to the owner
+- [x] 8. Release: Manual "Working away from home", CI green, the Windows installer link to the owner
 
 ## Notes for whoever carries on
+- Step 4 is done: Koolaid Man 1.0.105 (CI run 50540092537, green on Windows, macOS and Linux). Not tried yet on the
+  owner's two computers (they weren't at the laptop): that comes next, with the owner.
 - Build and test: see `CLAUDE.md`.
 - Where things are: `src/SongSavantLink.*` (no UI), `KoolaidProcessor::syncToSongSavant / loadSongSavantDrops /
   currentDrops / saveSongSavantDrops / songSavantWarnings` (src/PluginProcessor.cpp, end of file), the SONG SAVANT button
