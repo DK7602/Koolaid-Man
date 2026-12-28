@@ -459,11 +459,12 @@ void TransitionView::paint (juce::Graphics& g)
     double playBeat = -1.0;
     {
         const auto r = proc.getResult();
-        if (r != nullptr && r->samplesPerBeat > 0 && (proc.isPlaying() || proc.isSyncPlayheadActive()))
+        if (r != nullptr && r->samplesPerBeat > 0 && (proc.isPlaying() || proc.isSyncPlayheadActive() || proc.hasMusic()))
         {
             playBeat = r->beatOf ((double) proc.getPlayheadSample());
             const float x = beatToX (playBeat);
-            g.setColour (proc.isSyncPlayheadActive() ? col::yellow : juce::Colours::white);
+            const bool moving = proc.isPlaying() || proc.isSyncPlayheadActive();
+            g.setColour (proc.isSyncPlayheadActive() ? col::yellow : juce::Colours::white.withAlpha (moving ? 1.0f : 0.55f));
             g.fillRect (x - 0.75f, stripTop, 1.5f, songBottom - stripTop);
         }
     }
@@ -505,7 +506,7 @@ void TransitionView::paint (juce::Graphics& g)
             right = r.getX() - 6.0f;
         };
         if (playBeat >= 0.0)
-            chip ("PLAYING " + km::formatBarPosition (playBeat, m, true), proc.isSyncPlayheadActive() ? col::yellow : juce::Colours::white);
+            chip ((proc.isPlaying() || proc.isSyncPlayheadActive() ? "PLAYING " : "PLAY FROM ") + km::formatBarPosition (playBeat, m, true), proc.isSyncPlayheadActive() ? col::yellow : juce::Colours::white);
         if (hoverBeat >= 0.0)
             chip ("MOUSE " + km::formatBarPosition (hoverBeat, m, true), juce::Colour (0xfff7f3ff));
         if (isZoomed())
@@ -638,7 +639,7 @@ void TransitionView::mouseMove (const juce::MouseEvent& e)
         case Hit::seam:        tip = "Drag: move the whole transition (the seam is where the new section starts)"; break;
         case Hit::inEnd:       tip = "Drag: how far the IN part reaches into the new section"; break;
         case Hit::empty:       tip = "Click to put a transition here. Ctrl + mouse wheel: zoom in / out"; break;
-        case Hit::ruler:       tip = isZoomed() ? "Drag: scroll. Double-click: show the whole song" : "Ctrl + mouse wheel (or + at the top): zoom in. Double-click: zoom to the transition you're editing"; break;
+        case Hit::ruler:       tip = isZoomed() ? "Click: play from here. Drag: scroll. Double-click: show the whole song" : "Click: play from here. Ctrl + mouse wheel (or + at the top): zoom in. Double-click: zoom to the transition you're editing"; break;
         case Hit::control:
         {
             static const char* tips[numControls] = { "Add a transition: on the section lines, or wherever you click on the song",
@@ -776,6 +777,19 @@ void TransitionView::mouseUp (const juce::MouseEvent& e)
         return;
     }
     if (! e.mouseWasClicked()) return;
+    // a click on the bar numbers (or on the transition you're editing): the play line goes there
+    if (d.kind == Hit::ruler || (d.kind == Hit::transition && d.index == proc.getModel().transitionId))
+    {
+        auto& m = proc.getModel();
+        if (m.music != nullptr)
+        {
+            const double beat = juce::jlimit (0.0, m.clipLengthBeats(), dragOrigin);
+            const bool switched = proc.playFrom ((juce::int64) m.beatToSample (beat, m.music->sampleRate));
+            if (onPlayFrom) onPlayFrom (switched);
+            repaint();
+        }
+        return;
+    }
     switch (d.kind)
     {
         case Hit::sectionLine: showLineMenu (d.index); break;

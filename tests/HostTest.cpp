@@ -283,6 +283,32 @@ public:
                     f.deleteFile();
                     if (auto os = f.createOutputStream()) png.writeImageToStream (shot, *os);
                 }
+
+                // a click on the song: the play line goes there; outside PRE-DROP, PLAYBACK switches to FULL CLIP
+                {
+                    auto& m = p.getModel();
+                    p.getSettings().playbackMode = km::PlaybackMode::PreDrop;
+                    p.modelChanged (false);
+                    const double sr = m.music->sampleRate;
+                    const auto inside = (juce::int64) m.beatToSample ((m.zoneStart + m.zoneEnd) * 0.5, sr);
+                    check (! p.playFrom (inside) && p.getSettings().playbackMode == km::PlaybackMode::PreDrop
+                           && p.getPlayheadSample() == inside, "a click inside the build zone plays from there (PRE-DROP stays)");
+                    const auto before = (juce::int64) m.beatToSample (juce::jmax (0.0, m.zoneStart - 8.0), sr);
+                    check (p.playFrom (before) && p.getSettings().playbackMode == km::PlaybackMode::FullClip
+                           && p.getPlayheadSample() == before, "a click before the zone switches PLAYBACK to FULL CLIP and plays from there");
+                    p.setPlaying (true);
+                    check (p.getPlayheadSample() == before, "play starts where you clicked");
+                    p.setPlaying (false);
+                }
+                ed->showTab (3);
+                if (auto* dir = std::getenv ("KM_SHOTS"))
+                {
+                    auto tl = ed->snapshot (1.0f);
+                    juce::PNGImageFormat png;
+                    auto f = juce::File (dir).getChildFile ("songsavant-timeline.png");
+                    f.deleteFile();
+                    if (auto os = f.createOutputStream()) png.writeImageToStream (tl, *os);
+                }
                 ed.reset();
             }
         }

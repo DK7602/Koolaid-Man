@@ -342,6 +342,15 @@ KoolaidEditor::KoolaidEditor (KoolaidProcessor& p) : AudioProcessorEditor (p), p
     captureBtn.onClick = [this] { showCaptureMenu(); };
 
     waveform.onZoneEdited = [this] { zoneEdited(); };
+    // a click on the song puts the play line there (PLAYBACK goes to FULL CLIP when it's outside what was playing)
+    auto playFrom = [this] (bool switched)
+    {
+        if (! switched) return;
+        refreshAll();
+        waveform.showMessage ("PLAYBACK: FULL CLIP (to play from where you clicked)", 2500);
+    };
+    waveform.onPlayFrom = playFrom;
+    transitionView.onPlayFrom = playFrom;
     waveform.onLanesEdited = [this]
     {
         proc.modelChanged (true);

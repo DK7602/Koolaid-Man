@@ -2402,6 +2402,19 @@ void KoolaidProcessor::jumpToDrop()
     playhead.store (juce::jlimit (rangeStart.load(), juce::jmax (rangeStart.load(), rangeEnd.load() - 1), target));
 }
 
+bool KoolaidProcessor::playFrom (juce::int64 samplePos)
+{
+    bool switched = false;
+    if ((samplePos < rangeStart.load() || samplePos >= rangeEnd.load()) && settings.playbackMode != PlaybackMode::FullClip)
+    {
+        settings.playbackMode = PlaybackMode::FullClip;
+        updatePlayRange();
+        switched = true;
+    }
+    seekTo (samplePos);
+    return switched;
+}
+
 void KoolaidProcessor::seekTo (juce::int64 samplePos)
 {
     playhead.store (juce::jmax<juce::int64> (0, samplePos));

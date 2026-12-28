@@ -17,6 +17,7 @@ public:
     void showMessage (const juce::String& msg, int millis = 3500);
 
     std::function<void()> onZoneEdited;      // called while the zone is dragged
+    std::function<void (bool playbackSwitched)> onPlayFrom;   // a click put the play line somewhere
     std::function<void()> onEmptyClicked;    // click on the empty display (load)
     std::function<void()> onLanesEdited;     // a move's timing was changed on the timeline
     std::function<void (int uid)> onLaneSelected;
@@ -88,7 +89,8 @@ private:
     int selectedUid = 0, hoverLane = -1;
     LaneHit laneDrag;
     double laneDragStartBeat = 0.0, laneDragStart = 0.0, laneDragEnd = 0.0;
-    bool laneDragged = false;
+    bool laneDragged = false, zoneMoved = false;
+    void playFrom (double beat);
     int laneScroll = 0;
 
     float lastPlayheadX = -1.0f;

@@ -28,6 +28,7 @@ public:
     void tick();                              // (timer) follow the playhead while zoomed in
     std::function<void()> onEdited;           // the edited transition changed (re-render, mark the preset)
     std::function<void()> onSongChanged;      // transitions added / removed / selected: refresh everything
+    std::function<void (bool playbackSwitched)> onPlayFrom;   // a click on the bar numbers put the play line there
     std::function<void (juce::PopupMenu::Options)> onSongSavantMenu;   // SONG SAVANT clicked (the editor shows its menu)
     /** Ask for a line of text (title, message, starting text, what to do with it on OK). */
     std::function<void (const juce::String&, const juce::String&, const juce::String&, std::function<void (const juce::String&)>)> onAskText;

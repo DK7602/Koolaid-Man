@@ -140,6 +140,9 @@ public:
     void jumpToStart();
     void jumpToDrop();
     void seekTo (juce::int64 samplePos);
+    /** A click on the song: the play line goes there. When that's outside what PLAYBACK plays (PRE-DROP...), PLAYBACK
+        switches to FULL CLIP so it can play from there (returns true then). */
+    bool playFrom (juce::int64 samplePos);
     juce::int64 getPlayheadSample() const { return playhead.load(); }
     bool isSyncPlayheadActive() const { return syncActive.load(); }
 

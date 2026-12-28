@@ -121,7 +121,7 @@ The pink **PRE-DROP (BUILD ZONE)** is the part of your audio that gets turned in
   - Click either box for a list, or choose **Type The Bar...** and type a position the way your DAW's ruler shows it, like **139.3** (bar 139, beat 3) or just **139**.
   - Changing **IN AT** changes how long the build is. The list shows each length (1/2 bar up to 16 bars before the drop).
   - Changing **DROP AT** moves the whole transition and keeps its length.
-- **Click outside the zone** to move the playhead there.
+- **Click anywhere on the song** (inside the zone, outside it, or on the bar numbers) to put the playhead there, then press play. **Dragging** the middle of the zone still moves the zone. If you click outside what **PLAYBACK** plays (for example outside the zone with **PRE-DROP**), PLAYBACK switches to **FULL CLIP** so it can play from there.
 - **+ / –** zoom in and out, the square button zooms to fit. You can also hold **Ctrl** (Cmd on Mac) and use the mouse wheel to zoom, and use the plain wheel (or a trackpad swipe) to scroll left and right when zoomed in. On the **TIMELINE** tab the wheel over the move lanes scrolls the lanes; scroll over the waveform or the bar numbers to move along the song.
 
 Everything outside the zone stays exactly as it was. Some moves (like **Reverse > Pre-verse**) borrow audio from just after the drop, so include a bar or two after the drop in your audio if you want those.
@@ -150,6 +150,8 @@ Click the **TIMELINE** tab above the waveform to see **one colored lane per move
 - **Drag a lane** to move it, or **drag its left or right edge** to change where it starts and ends. It turns solid, and the move now works exactly inside that range. For example, stutter only the second bar, put the riser on the last bar, or land the Impact a beat after the drop. Lanes snap to the grid; hold **Shift** for free movement.
 - **Double-click a lane** (or choose **Reset Timing (Auto)** from the move's drop-down in the stack) to put it back on auto. Picking a new length on the move's card also puts it back on auto.
 - Timed moves show a **TIMED** tag in the stack. Clicking a lane selects that move, so its card is ready to tweak.
+- **Click an empty spot** in the lanes (or on the waveform or bar numbers) to put the playhead there.
+- The move names are big enough to read. With more moves than fit, **scroll** the lanes with the mouse wheel (the bottom right says, for example, **1-5 of 6**).
 - Timing is stored relative to the drop, so moving the drop takes your timed moves with it. It's saved in presets and in your project.
 
 ## The Tension macro
@@ -341,7 +343,8 @@ Click **TRANSITIONS** next to TIMELINE. You see the whole song:
   - **Double-click a transition** to zoom straight to it. Double-click the bar numbers to see the whole song again.
   - Zoomed in, the **mouse wheel** or **dragging the bar numbers** scrolls. A thin bar under the song shows where you are in it. Beats get numbered (117.2, 117.3...), and the 16ths show when you zoom in further.
   - While the song plays, the view **follows the playhead**. Scroll away and it stays put until you come back.
-- **Where am I?** The readout at the top right says where the playhead is (**PLAYING 117.2.3**, bar.beat.16th) and where the mouse is (**MOUSE 117.1.1**). When you're zoomed in, it also says how many bars are on screen.
+- **Play from anywhere:** click the **bar numbers** above the song (or the transition you're editing) to put the playhead there, then press play. Outside what **PLAYBACK** plays, PLAYBACK switches to **FULL CLIP**.
+- **Where am I?** The readout at the top right says where the playhead is (**PLAYING 117.2.3**, bar.beat.16th, or **PLAY FROM** when stopped) and where the mouse is (**MOUSE 117.1.1**). When you're zoomed in, it also says how many bars are on screen.
 - **The control bar**:
   - **+ ADD TRANSITION**: on a section line, on every line, or click the song.
   - **< / >**: step through the transitions.
@@ -544,7 +547,7 @@ The **A** and **B** buttons next to the TIMELINE tab hold two completely separat
 
 The buttons under the waveform, left to right: **Play/Pause**, **Stop** (and back to the start), **Loop**, **Back to start**, and **Jump** (to one bar before the drop).
 
-**PLAYBACK** chooses what plays: **PRE-DROP** (just the build zone), **FULL CLIP**, **INTO THE DROP** (a bar before the zone through two bars after the drop) or **ORIGINAL (A/B)** (the untouched audio, for comparing).
+**PLAYBACK** chooses what plays: **PRE-DROP** (just the build zone), **FULL CLIP** (the whole song), **INTO THE DROP** (a bar before the zone through two bars after the drop) or **ORIGINAL (A/B)** (the untouched audio, for comparing). **Loop** in the same list repeats it. Click on the song to play from that spot (outside what PLAYBACK plays, it switches to FULL CLIP).
 
 ## In sync with your session
 

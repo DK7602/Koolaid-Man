@@ -315,8 +315,8 @@ void WaveformView::paint (juce::Graphics& g)
     }
 
     // waveform (a slim strip above the lanes on the timeline)
-    const float wc = isTimeline() ? 51.0f : waveCentre;
-    const float wh = isTimeline() ? 10.0f : waveHalf;
+    const float wc = isTimeline() ? 47.0f : waveCentre;
+    const float wh = isTimeline() ? 7.0f : waveHalf;
     if (tab == 1)
         drawWave (g, peaks, juce::Colour (0xffa6ec5a), juce::Colour (0xffc8ff7a), wc, wh);
     else if (tab == 2)
@@ -526,6 +526,7 @@ void WaveformView::mouseDown (const juce::MouseEvent& e)
     }
     auto& m = proc.getModel();
     laneDrag = {};
+    laneDragged = false;
     tensionDrag = false;
     if (isTimeline() && tensionRow().contains (e.position))
     {
@@ -554,11 +555,19 @@ void WaveformView::mouseDown (const juce::MouseEvent& e)
     dragStartBeat = xToBeat (e.position.x);
     dragZoneStart = m.zoneStart;
     dragZoneEnd = m.zoneEnd;
+    zoneMoved = false;
     if (dragMode == Hit::outside)
-    {
-        proc.seekTo ((juce::int64) m.beatToSample (juce::jmax (0.0, dragStartBeat), m.music->sampleRate));
-        lastPlayheadX = -2.0f;
-    }
+        playFrom (dragStartBeat);
+}
+
+void WaveformView::playFrom (double beat)
+{
+    auto& m = proc.getModel();
+    if (m.music == nullptr) return;
+    const bool switched = proc.playFrom ((juce::int64) m.beatToSample (juce::jlimit (0.0, clipBeats(), beat), m.music->sampleRate));
+    lastPlayheadX = -2.0f;
+    if (onPlayFrom) onPlayFrom (switched);
+    repaint();
 }
 
 void WaveformView::mouseDrag (const juce::MouseEvent& e)
@@ -617,6 +626,8 @@ void WaveformView::mouseDrag (const juce::MouseEvent& e)
             break;
         case Hit::inside:
         {
+            if (! zoneMoved && e.getDistanceFromDragStart() < 4) return;   // (a click puts the play line there)
+            zoneMoved = true;
             const double len = dragZoneEnd - dragZoneStart;
             double ns = snap (dragZoneStart + (beat - dragStartBeat), e.mods);
             ns = juce::jlimit (0.0, juce::jmax (0.0, total - len), ns);
@@ -626,7 +637,7 @@ void WaveformView::mouseDrag (const juce::MouseEvent& e)
         }
         case Hit::outside:
         {
-            proc.seekTo ((juce::int64) m.beatToSample (juce::jlimit (0.0, total, beat), m.music->sampleRate));
+            playFrom (beat);
             return;
         }
         case Hit::none: return;
@@ -635,7 +646,7 @@ void WaveformView::mouseDrag (const juce::MouseEvent& e)
     repaint();
 }
 
-void WaveformView::mouseUp (const juce::MouseEvent&)
+void WaveformView::mouseUp (const juce::MouseEvent& e)
 {
     if (tensionDrag)
     {
@@ -645,6 +656,10 @@ void WaveformView::mouseUp (const juce::MouseEvent&)
         repaint();
         return;
     }
+    // a click (no drag) on the song, the build zone or an empty spot in the lanes: the play line goes there
+    if (proc.hasMusic() && e.mouseWasClicked() && ! laneDragged
+        && ((dragMode == Hit::inside && ! zoneMoved) || (isTimeline() && laneArea().contains (e.mouseDownPosition) && laneDrag.part == LanePart::none)))
+        playFrom (xToBeat (e.mouseDownPosition.x));
     laneDrag = {};
     dragMode = Hit::none;
     repaint();
@@ -709,12 +724,12 @@ juce::Colour WaveformView::moveColour (km::MoveType t)
 
 juce::Rectangle<float> WaveformView::tensionRow() const
 {
-    return { contentArea().getX() - 20.0f, 63.0f, contentArea().getWidth() + 40.0f, 16.0f };
+    return { contentArea().getX() - 20.0f, 56.0f, contentArea().getWidth() + 40.0f, 17.0f };
 }
 
 juce::Rectangle<float> WaveformView::laneArea() const
 {
-    return { contentArea().getX() - 20.0f, 82.0f, contentArea().getWidth() + 40.0f, (float) getHeight() - 86.0f };
+    return { contentArea().getX() - 20.0f, 77.0f, contentArea().getWidth() + 40.0f, (float) getHeight() - 81.0f };
 }
 
 void WaveformView::drawTension (juce::Graphics& g)
@@ -751,14 +766,14 @@ void WaveformView::drawTension (juce::Graphics& g)
     }
     const juce::String label = "TENSION " + juce::String (juce::roundToInt (amount * 100.0f)) + "%"
                              + (linked ? "" : "  (no moves linked - click)");
-    drawShadowText (g, label, row.reduced (6.0f, 0.0f), Skin::get().heavyItalic (14.0f), juce::Justification::centredLeft,
+    drawShadowText (g, label, row.reduced (6.0f, 0.0f), Skin::get().heavyItalic (16.0f), juce::Justification::centredLeft,
                     Skin::get().getTheme() == skin::Theme::light ? juce::Colour (0xff7a5a00) : col::yellow);
 }
 
 float WaveformView::laneHeight() const
 {
     const int n = juce::jmax (1, (int) proc.getModel().moves.size());
-    return juce::jlimit (12.0f, 22.0f, laneArea().getHeight() / (float) n);
+    return juce::jlimit (17.0f, 24.0f, laneArea().getHeight() / (float) n);   // (big enough to read; more lanes scroll)
 }
 
 juce::Rectangle<float> WaveformView::laneBar (int index) const
@@ -802,7 +817,7 @@ void WaveformView::drawLanes (juce::Graphics& g)
                         Skin::get().semibold (17.0f), juce::Justification::centred, col::textDim);
 
     const float lh = laneHeight();
-    const auto font = Skin::get().bold (juce::jmin (16.0f, lh - 3.0f));
+    const auto font = Skin::get().bold (juce::jmin (19.0f, lh));
     for (int i = laneScroll; i < (int) m.moves.size(); ++i)
     {
         const auto bar = laneBar (i);
