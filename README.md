@@ -100,10 +100,21 @@ Atmos can also play on the IN side, after the seam.
 
 ![Transition moves](docs/screenshot-transition-moves.png)
 
-**LIVE PADS** (5th tab): eight real-time gestures you perform on top of the track while the DAW plays
-(Stutter, Roll, Filter, Riser, Tape Stop, Echo Out, Wash, Cut), all tempo-synced, plus LAUNCH for the
-transition. Hold them on screen, trigger them from MIDI notes C1–G#1 (route a MIDI track to Koolaid Man),
-or automate the "Live" parameters.
+**PRO FX** (5th tab): six studio moves. Vocal Throw and Vocal Chop find the vocal in the mix by
+themselves (centre + harmonic separation) and throw it into echoes / plate reverb ringing over the drop,
+or chop it in time (stutter, scale climb in key, glitch). Radio / Telephone / Megaphone, a spectral
+Freeze (hold, swell, fade out), two-band Drive (tape, tube, overdrive) with a clean sub, and a Key
+Resonator ringing the build on the key's chord.
+
+![Pro FX](docs/screenshot-pro-fx.png)
+
+**LIVE PADS** (6th tab): sixteen real-time gestures you perform on top of the track while the DAW plays,
+all tempo-synced: Stutter, Roll, Filter, Riser, Tape Stop, Echo Out, Wash, Cut, Reverse, Backspin,
+Bitcrush, Pitch Down, Gate, Flanger, Freeze and Radio. Eight knobs set how they sound (stutter / roll
+length 1/4, 1/8, 1/16, filter depth, echo length, reverb size, crush, pitch, gate speed) and follow a
+MIDI keyboard's knobs (an Arturia MiniLab 3's out of the box, or LEARN any controller). Plus LAUNCH for
+the transition. Hold the pads on screen, trigger them from MIDI notes C1–D#2 (a keyboard's pad banks A
+and B; LAUNCH is E2), or automate the "Live" parameters.
 
 ![Live pads](docs/screenshot-live.png)
 

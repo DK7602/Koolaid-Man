@@ -37,6 +37,8 @@ bool moveHasLength (MoveType t)
         case MoveType::Phaser: case MoveType::Width: case MoveType::Scratch: case MoveType::PreVerb:
         case MoveType::Downlifter: case MoveType::FilterHandoff: case MoveType::BassSwap: case MoveType::EchoOut:
         case MoveType::ReverseIn: case MoveType::DrumFill: case MoveType::HalfTime: case MoveType::StopTime:
+        case MoveType::VocalThrow: case MoveType::VocalChop: case MoveType::Radio: case MoveType::Freeze:
+        case MoveType::Drive: case MoveType::Resonator:
             return true;
         default: break;
     }
@@ -109,6 +111,12 @@ const char* typeName (MoveType t)
         case MoveType::DrumFill:      return "Drum Fill";
         case MoveType::HalfTime:      return "Half-Time";
         case MoveType::StopTime:      return "Stop-Time";
+        case MoveType::VocalThrow:    return "Vocal Throw";
+        case MoveType::VocalChop:     return "Vocal Chop";
+        case MoveType::Radio:         return "Radio";
+        case MoveType::Freeze:        return "Freeze";
+        case MoveType::Drive:         return "Drive";
+        case MoveType::Resonator:     return "Key Resonator";
         default: break;
     }
     return "";
@@ -148,6 +156,12 @@ const char* cardTitle (MoveType t)
         case MoveType::DrumFill:      return "DRUM FILL";
         case MoveType::HalfTime:      return "HALF-TIME";
         case MoveType::StopTime:      return "STOP-TIME";
+        case MoveType::VocalThrow:    return "VOCAL THROW";
+        case MoveType::VocalChop:     return "VOCAL CHOP";
+        case MoveType::Radio:         return "RADIO";
+        case MoveType::Freeze:        return "FREEZE";
+        case MoveType::Drive:         return "DRIVE";
+        case MoveType::Resonator:     return "KEY RESONATOR";
         default: break;
     }
     return "";
@@ -187,6 +201,12 @@ juce::StringArray modeNames (MoveType t)
         case MoveType::DrumFill:      return { "Snare Run", "Kick Run", "Trap Fill", "Tom Fill" };
         case MoveType::HalfTime:      return { "Half-Time", "Double-Time", "Tape Slow-Down" };
         case MoveType::StopTime:      return { "Keep Lows", "Keep Highs", "Keep Vocal", "Hits Only" };
+        case MoveType::VocalThrow:    return { "Echo Throw", "Reverb Throw", "Echo + Verb" };
+        case MoveType::VocalChop:     return { "Stutter", "Scale Climb", "Glitch" };
+        case MoveType::Radio:         return { "Radio", "Telephone", "Megaphone" };
+        case MoveType::Freeze:        return { "Hold", "Swell", "Fade Out" };
+        case MoveType::Drive:         return { "Tape", "Tube", "Overdrive" };
+        case MoveType::Resonator:     return { "Metallic", "Strings", "Glass" };
         default: break;
     }
     return {};
@@ -226,6 +246,12 @@ juce::String knobName (MoveType t, int which)
         case MoveType::DrumFill:      return "Level";
         case MoveType::HalfTime:      return "Mix";
         case MoveType::StopTime:      return "Depth";
+        case MoveType::VocalThrow:    return "Amount";
+        case MoveType::VocalChop:     return "Level";
+        case MoveType::Radio:         return "Amount";
+        case MoveType::Freeze:        return "Mix";
+        case MoveType::Drive:         return "Drive";
+        case MoveType::Resonator:     return "Level";
         default: break;
     }
     return {};
@@ -391,6 +417,8 @@ juce::String Move::stackLabel() const
             return "Downlifter (" + div + ", " + (hasSample() ? sampleLabel : modeName) + ")";
         case MoveType::FilterHandoff: case MoveType::BassSwap: case MoveType::EchoOut: case MoveType::ReverseIn:
         case MoveType::DrumFill: case MoveType::HalfTime: case MoveType::StopTime:
+        case MoveType::VocalThrow: case MoveType::VocalChop: case MoveType::Radio: case MoveType::Freeze:
+        case MoveType::Drive: case MoveType::Resonator:
             return juce::String (typeName (type)) + " (" + div + ", " + modeName + ")";
         default: break;
     }
@@ -433,6 +461,12 @@ Move defaultMove (MoveType t)
         case MoveType::DrumFill:      m.division = 5; m.knob = 0.75f; break; // 2 beats
         case MoveType::HalfTime:      m.division = 6; m.knob = 1.0f; break;  // 1 bar
         case MoveType::StopTime:      m.division = 5; m.knob = 1.0f; break;  // 2 beats
+        case MoveType::VocalThrow:    m.division = 5; m.knob = 0.6f; break;  // the last 2 beats of the vocal
+        case MoveType::VocalChop:     m.division = 6; m.knob = 0.75f; break; // 1 bar
+        case MoveType::Radio:         m.division = 6; m.knob = 0.8f; break;  // 1 bar
+        case MoveType::Freeze:        m.division = 5; m.knob = 1.0f; break;  // 2 beats
+        case MoveType::Drive:         m.division = 7; m.knob = 0.6f; break;  // 2 bars
+        case MoveType::Resonator:     m.division = 7; m.knob = 0.6f; break;  // 2 bars
         default: break;
     }
     return m;
@@ -472,6 +506,12 @@ int canonicalOrder (MoveType t)
         case MoveType::ReverseIn:     return 18;
         case MoveType::StopTime:      return 19;
         case MoveType::Downlifter:    return 21;
+        case MoveType::VocalChop:     return 4;
+        case MoveType::Radio:         return 6;
+        case MoveType::Drive:         return 7;
+        case MoveType::Resonator:     return 11;
+        case MoveType::VocalThrow:    return 12;
+        case MoveType::Freeze:        return 18;
         default: break;
     }
     return 22;

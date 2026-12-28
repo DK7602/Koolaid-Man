@@ -466,13 +466,16 @@ KoolaidEditor::KoolaidEditor (KoolaidProcessor& p) : AudioProcessorEditor (p), p
                                "Noise Riser", "Reverse Crash", "Sidechain Pump", "Drop Gap", "Impact (on the drop)", "Sub Boom (on the drop)",
                                "Delay Throw", "Bitcrush", "Phaser / Barber-Pole", "Stereo Width", "Vinyl Scratch / Rewind / Brake", "Pre-Verb (swell into the drop)",
                                "Downlifter (after the seam)", "Filter Handoff (both sides of the seam)", "Bass Swap", "Echo Out (rings past the seam)",
-                               "Reverse In", "Drum Fill (your own drums)", "Half-Time / Double-Time", "Stop-Time" };
+                               "Reverse In", "Drum Fill (your own drums)", "Half-Time / Double-Time", "Stop-Time",
+                               "Vocal Throw (echo / verb on the last word)", "Vocal Chop (a word cut up in time)", "Radio / Telephone / Megaphone",
+                               "Freeze (hold one moment)", "Drive (tape / tube / overdrive)", "Key Resonator (rings in your key)" };
         static_assert (sizeof (desc) / sizeof (desc[0]) == km::numMoveTypes, "one name per move type");
         for (int t = 0; t < km::numMoveTypes; ++t)
         {
             if (t == (int) MoveType::Riser) menu.addSectionHeader ("BUILD & DROP");
             if (t == (int) MoveType::DelayThrow) menu.addSectionHeader ("FX MOVES");
             if (t == (int) MoveType::Downlifter) menu.addSectionHeader ("TRANSITION MOVES");
+            if (t == (int) MoveType::VocalThrow) menu.addSectionHeader ("PRO FX");
             menu.addItem (t + 1, desc[t]);
         }
         menu.showMenuAsync (menuOptionsFor (&addMoveBtn), [this] (int r)

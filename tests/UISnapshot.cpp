@@ -183,6 +183,16 @@ public:
                 editor.refreshForSnapshot();
                 editor.showCardPage (3);
             }
+            if (args.contains ("profx"))
+            {
+                auto& mv = proc->getModel().moves;
+                mv.push_back (km::defaultMove (km::MoveType::VocalThrow));
+                mv.push_back (km::defaultMove (km::MoveType::Radio));
+                mv.push_back (km::defaultMove (km::MoveType::Resonator));
+                proc->modelChanged (true);
+                editor.refreshForSnapshot();
+                editor.showCardPage (5);
+            }
             if (args.contains ("page3"))
             {
                 // a few fx moves in the stack, so the page shows them switched on

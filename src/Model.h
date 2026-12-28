@@ -48,6 +48,13 @@ enum class MoveType : int
     DrumFill,      // a real fill played with your own detected drums
     HalfTime,      // half-time / double-time / tape slow-down before the seam
     StopTime,      // everything cuts but one part right before the seam
+    // page 5: pro fx
+    VocalThrow,    // an echo / reverb throw on just the vocal's last word
+    VocalChop,     // the last vocal word chopped and stuttered into the seam (vocal only)
+    Radio,         // the music squeezed into a radio / telephone / megaphone, full again on the drop
+    Freeze,        // one moment of sound held and stretched (spectral freeze) up to the seam
+    Drive,         // warm saturation growing through the build, cut clean on the drop
+    Resonator,     // a ringing tuned to the song's key, swelling into the drop
     NumTypes
 };
 
@@ -61,7 +68,7 @@ constexpr int numTransitionKinds = 3;
 inline bool playsAfterDrop (MoveType t) { return t == MoveType::Impact || t == MoveType::Boom || t == MoveType::Downlifter; }
 
 /** OUT moves whose sound carries on past the seam (rendered after the drop as well). */
-inline bool ringsPastSeam (MoveType t) { return t == MoveType::EchoOut; }
+inline bool ringsPastSeam (MoveType t) { return t == MoveType::EchoOut || t == MoveType::VocalThrow || t == MoveType::Resonator; }
 
 /** Moves that work on both sides of the seam: the end of the old section (OUT) and the
     start of the new one (IN). */
@@ -85,9 +92,11 @@ inline bool movePlaysIn (const struct Move&);
 inline bool moveHasPattern (MoveType t) { return t == MoveType::Chops || t == MoveType::Stutter; }
 constexpr int patternSteps = 16;
 
-/** Which page of effect cards a move lives on: 0 main moves, 1 build & drop, 2 fx moves, 3 transition moves. */
+/** Which page of effect cards a move lives on: 0 main moves, 1 build & drop, 2 fx moves, 3 transition moves,
+    5 pro fx (4 is the LIVE PADS page). */
 inline int cardPage (MoveType t)
 {
+    if ((int) t >= (int) MoveType::VocalThrow) return 5;
     return (int) t >= (int) MoveType::Downlifter ? 3 : ((int) t >= (int) MoveType::DelayThrow ? 2 : ((int) t >= (int) MoveType::Riser ? 1 : 0));
 }
 

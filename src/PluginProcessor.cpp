@@ -95,13 +95,31 @@ KoolaidProcessor::KoolaidProcessor()
 
     addParameter (launchParam = new juce::AudioParameterBool (juce::ParameterID { "launchtransition", 1 }, "Launch Transition", false));
 
-    // LIVE PADS: one automatable switch per pad ("Live Stutter", ...)
-    static const char* liveNames[LiveEngine::numPads] = { "Stutter", "Roll", "Filter", "Riser", "Tape Stop", "Echo Out", "Wash", "Cut" };
+    // LIVE PADS: one automatable switch per pad ("Live Stutter", ...), then the knobs
+    // (always added at the end, so older projects' automation keeps pointing at the same ones)
+    static const char* liveNames[LiveEngine::numPads] = { "Stutter", "Roll", "Filter", "Riser", "Tape Stop", "Echo Out", "Wash", "Cut",
+                                                          "Reverse", "Backspin", "Bitcrush", "Pitch Down", "Gate", "Flanger", "Freeze", "Radio" };
     for (int pad = 0; pad < LiveEngine::numPads; ++pad)
     {
         const juce::String name (liveNames[pad]);
         addParameter (liveParams[(size_t) pad] = new juce::AudioParameterBool (
                           juce::ParameterID { "live" + name.removeCharacters (" ").toLowerCase(), 1 }, "Live " + name, false));
+    }
+    static const char* knobNames[LiveEngine::numKnobs] = { "Stutter Length", "Roll Length", "Filter Amount", "Echo Amount",
+                                                           "Wash Amount", "Crush Amount", "Pitch Amount", "Gate Speed" };
+    for (int k = 0; k < LiveEngine::numKnobs; ++k)
+    {
+        const juce::String name (knobNames[k]);
+        const float def = LiveEngine::knobDefault (k);
+        addParameter (liveKnobParams[(size_t) k] = new juce::AudioParameterFloat (
+                          juce::ParameterID { "liveknob" + name.removeCharacters (" ").toLowerCase(), 1 }, "Live " + name,
+                          juce::NormalisableRange<float> (0.0f, 1.0f), def,
+                          juce::AudioParameterFloatAttributes().withStringFromValueFunction ([k] (float v, int) { return LiveEngine::knobValueText (k, v); })));
+        liveKnobNow[(size_t) k].store (def);
+        liveKnobParamSeen[k] = def;
+        liveKnobCC[(size_t) k].store (LiveEngine::defaultController (k));
+        liveKnobFromMidi[(size_t) k].store (false);
+        liveKnobEcho[(size_t) k].store (-1.0f);
     }
 
     formatManager.registerBasicFormats();
@@ -203,7 +221,7 @@ void KoolaidProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     // (for the diagnostic log: only two atomics, nothing is written from here)
     struct InBlock { KoolaidProcessor& p; InBlock (KoolaidProcessor& q) : p (q) { p.inProcessBlock.fetch_add (1); }
                      ~InBlock() { p.lastBlockMs.store (juce::jmax ((juce::uint32) 1, juce::Time::getMillisecondCounter())); p.inProcessBlock.fetch_sub (1); } } inBlock (*this);
-    // LAUNCH: MIDI G#1 or the parameter switching on
+    // LAUNCH: MIDI E2 or the parameter switching on
     for (const auto meta : midi)
         if (meta.getMessage().isNoteOn() && meta.getMessage().getNoteNumber() == launchNote)
             launchRequest.store (true);
@@ -234,18 +252,52 @@ void KoolaidProcessor::processLive (juce::AudioBuffer<float>& buffer, juce::Midi
             held[p] = juce::jmax (liveParams[(size_t) p]->get() ? 1.0f : 0.0f, midiHeld[p]);
     };
     updateHeld();
+    // the knobs: the parameter when it moves (screen, automation), or a MIDI controller
+    float knobs[LiveEngine::numKnobs];
+    for (int k = 0; k < LiveEngine::numKnobs; ++k)
+    {
+        const float pv = liveKnobParams[(size_t) k]->get();
+        if (pv != liveKnobParamSeen[k])
+        {
+            liveKnobParamSeen[k] = pv;
+            if (pv != liveKnobEcho[(size_t) k].load())   // (not just the MIDI knob's own value coming back, a step behind)
+                liveKnobNow[(size_t) k].store (pv);
+        }
+        knobs[k] = liveKnobNow[(size_t) k].load();
+    }
     int pos = 0;
     for (const auto meta : midi)
     {
         const auto msg = meta.getMessage();
         const int at = juce::jlimit (0, numSamples, meta.samplePosition);
+        if (msg.isController() && ! msg.isAllNotesOff() && ! msg.isAllSoundOff())
+        {
+            const int cc = msg.getControllerNumber();
+            if (const int learning = liveLearn.load(); learning >= 0 && learning < LiveEngine::numKnobs && cc != 1 && cc != 64)
+            {
+                // (the mod wheel and the sustain pedal are never learned by accident)
+                for (int k = 0; k < LiveEngine::numKnobs; ++k)
+                    if (k != learning && liveKnobCC[(size_t) k].load() == cc) liveKnobCC[(size_t) k].store (-1);   // one knob per controller
+                liveKnobCC[(size_t) learning].store (cc);
+                liveLearn.store (-1);
+            }
+            for (int k = 0; k < LiveEngine::numKnobs; ++k)
+                if (liveKnobCC[(size_t) k].load() == cc)
+                {
+                    if (at > pos) { live.process (buffer, pos, at - pos, held, bpm, ppq0 + pos * ppqPerSample, knobs); pos = at; }
+                    knobs[k] = (float) msg.getControllerValue() / 127.0f;
+                    liveKnobNow[(size_t) k].store (knobs[k]);
+                    liveKnobFromMidi[(size_t) k].store (true);
+                }
+            continue;
+        }
         int pad = -1;
         float value = 0.0f;
         if (msg.isNoteOn())       { pad = msg.getNoteNumber() - LiveEngine::firstNote; value = juce::jmax (0.05f, msg.getFloatVelocity()); }
         else if (msg.isNoteOff()) { pad = msg.getNoteNumber() - LiveEngine::firstNote; value = 0.0f; }
         else if (msg.isAllNotesOff() || msg.isAllSoundOff())
         {
-            if (at > pos) { live.process (buffer, pos, at - pos, held, bpm, ppq0 + pos * ppqPerSample); pos = at; }
+            if (at > pos) { live.process (buffer, pos, at - pos, held, bpm, ppq0 + pos * ppqPerSample, knobs); pos = at; }
             for (auto& h : midiHeld) h = 0.0f;
             updateHeld();
             continue;
@@ -253,14 +305,32 @@ void KoolaidProcessor::processLive (juce::AudioBuffer<float>& buffer, juce::Midi
         if (pad < 0 || pad >= LiveEngine::numPads) continue;
         if (at > pos)
         {
-            live.process (buffer, pos, at - pos, held, bpm, ppq0 + pos * ppqPerSample);   // sample-accurate
+            live.process (buffer, pos, at - pos, held, bpm, ppq0 + pos * ppqPerSample, knobs);   // sample-accurate
             pos = at;
         }
         midiHeld[pad] = value;
         updateHeld();
     }
     if (pos < numSamples)
-        live.process (buffer, pos, numSamples - pos, held, bpm, ppq0 + pos * ppqPerSample);
+        live.process (buffer, pos, numSamples - pos, held, bpm, ppq0 + pos * ppqPerSample, knobs);
+}
+
+void KoolaidProcessor::setLiveKnob (int k, float v, bool gestureStart, bool gestureEnd)
+{
+    if (k < 0 || k >= LiveEngine::numKnobs) return;
+    v = juce::jlimit (0.0f, 1.0f, v);
+    liveKnobNow[(size_t) k].store (v);   // (shown and heard at once, also when nothing is playing)
+    liveKnobEcho[(size_t) k].store (-1.0f);
+    auto* prm = liveKnobParams[(size_t) k];
+    if (gestureStart) prm->beginChangeGesture();
+    prm->setValueNotifyingHost (v);
+    if (gestureEnd) prm->endChangeGesture();
+}
+
+void KoolaidProcessor::setLiveKnobController (int k, int cc)
+{
+    if (k < 0 || k >= LiveEngine::numKnobs) return;
+    liveKnobCC[(size_t) k].store (cc >= 0 && cc < 128 ? cc : -1);
 }
 
 void KoolaidProcessor::setLivePad (int pad, bool down)
@@ -749,6 +819,15 @@ void KoolaidProcessor::timerCallback()
 
     if (dropsSaveWanted.exchange (false))
         saveSongSavantDrops();   // (the project was saved: its Song Savant plan is kept too)
+
+    // a knob turned on the MIDI keyboard: its parameter follows (so the project keeps it)
+    for (int k = 0; k < LiveEngine::numKnobs; ++k)
+        if (liveKnobFromMidi[(size_t) k].exchange (false))
+        {
+            const float v = liveKnobNow[(size_t) k].load();
+            liveKnobEcho[(size_t) k].store (v);
+            liveKnobParams[(size_t) k]->setValueNotifyingHost (v);
+        }
 
     const auto now = juce::Time::getMillisecondCounter();
     const auto* inUse = audioInUse.load();
@@ -3037,6 +3116,16 @@ void KoolaidProcessor::getStateInformation (juce::MemoryBlock& destData)
     t.setProperty ("buildAmount", buildParam->get(), nullptr);
     t.setProperty ("tensionAmount", tensionParam->get(), nullptr);
     {
+        juce::StringArray kv, cc;
+        for (int k = 0; k < LiveEngine::numKnobs; ++k)
+        {
+            kv.add (juce::String (liveKnobNow[(size_t) k].load(), 4));
+            cc.add (juce::String (liveKnobCC[(size_t) k].load()));
+        }
+        t.setProperty ("liveKnobs", kv.joinIntoString (","), nullptr);
+        t.setProperty ("liveKnobControllers", cc.joinIntoString (","), nullptr);
+    }
+    {
         auto tt = model.tension.toTree();
         juce::ValueTree tn ("TENSION");
         tn.appendChild (tt, nullptr);
@@ -3267,6 +3356,19 @@ void KoolaidProcessor::setStateInformation (const void* data, int sizeInBytes)
     *syncParam = (bool) t.getProperty ("syncPreview", true);
     *buildParam = (float) num ("buildAmount", 100.0, 0.0, 100.0);
     *tensionParam = (float) num ("tensionAmount", 100.0, 0.0, 100.0);
+    {
+        const auto kv = juce::StringArray::fromTokens (t.getProperty ("liveKnobs").toString(), ",", "");
+        const auto cc = juce::StringArray::fromTokens (t.getProperty ("liveKnobControllers").toString(), ",", "");
+        for (int k = 0; k < LiveEngine::numKnobs; ++k)
+        {
+            const double v = k < kv.size() ? kv[k].getDoubleValue() : (double) LiveEngine::knobDefault (k);
+            const float f = std::isfinite (v) ? (float) juce::jlimit (0.0, 1.0, v) : LiveEngine::knobDefault (k);
+            *liveKnobParams[(size_t) k] = f;
+            liveKnobNow[(size_t) k].store (f);
+            const int c = k < cc.size() ? cc[k].getIntValue() : LiveEngine::defaultController (k);
+            liveKnobCC[(size_t) k].store (c >= 0 && c < 128 ? c : -1);
+        }
+    }
     if (auto tn = t.getChildWithName ("TENSION"); tn.isValid() && tn.getNumChildren() > 0)
         model.tension = Move::fromTree (tn.getChild (0));
 

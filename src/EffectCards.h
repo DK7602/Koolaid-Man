@@ -14,7 +14,8 @@ public:
     ~EffectCards();
 
     void refresh();
-    void setPage (int);          // 0 = main moves, 1 = build & drop, 2 = fx moves, 3 = transition, 4 = live pads
+    void setPage (int);          // 0 = main moves, 1 = build & drop, 2 = fx moves, 3 = transition, 4 = live pads, 5 = pro fx
+    static constexpr int tabPage[6] = { 0, 1, 2, 3, 5, 4 };   // the tabs, left to right (PRO FX sits before LIVE PADS)
     int getPage() const { return page; }
     void followSelection();      // shows the page of the selected stack move
     std::function<void()> onPageChanged;

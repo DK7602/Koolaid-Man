@@ -2601,7 +2601,7 @@ public:
                     if (k > 22) backAfter &= d < 1.0e-4f;
                 }
             }
-            check (q.acceptsMidi(), "accepts MIDI (pads on notes C1-G1)");
+            check (q.acceptsMidi(), "accepts MIDI (pads on notes C1-D#2)");
             check (passBefore, "audio passes untouched until the note (sample-accurate)");
             check (silentDuring, "MIDI note C1+7 (G1) holds CUT: silence");
             check (backAfter, "note off: the track comes back");
@@ -2618,6 +2618,62 @@ public:
             }
             q.setLivePad (km::LiveEngine::cut, false);
             check (silentParam, "the \"Live Cut\" parameter (automation / on-screen pad) holds it too");
+
+            // the second bank: G#1 (note 44, the first pad of a keyboard's bank B) is REVERSE
+            {
+                for (int k = 0; k < 4; ++k, n += 512) { block (b, n); midi.clear(); q.processBlock (b, midi); }   // (the cut's tail gone)
+                bool changed = false;
+                for (int k = 0; k < 8; ++k, n += 512)
+                {
+                    block (b, n);
+                    juce::AudioBuffer<float> ref (b);
+                    midi.clear();
+                    if (k == 1) midi.addEvent (juce::MidiMessage::noteOn (1, 44, (juce::uint8) 100), 0);
+                    if (k == 7) midi.addEvent (juce::MidiMessage::noteOff (1, 44), 0);
+                    q.processBlock (b, midi);
+                    if (k >= 2 && k < 7) for (int i = 0; i < 512; ++i) changed |= std::abs (b.getSample (0, i) - ref.getSample (0, i)) > 1.0e-3f;
+                }
+                check (changed, "MIDI G#1 (bank B's first pad) plays REVERSE");
+                check (km::LiveEngine::noteName (km::LiveEngine::radio) == "D#2" && KoolaidProcessor::launchNote == 52, "the second bank ends on D#2, LAUNCH is E2");
+            }
+
+            // the knobs: an Arturia knob (CC 74) turns STUTTER; LEARN gives another controller to a knob
+            {
+                auto send = [&] (const juce::MidiMessage& m)
+                {
+                    block (b, n);
+                    midi.clear();
+                    midi.addEvent (m, 0);
+                    q.processBlock (b, midi);
+                    n += 512;
+                };
+                send (juce::MidiMessage::controllerEvent (1, 74, 0));
+                check (std::abs (q.getLiveKnob (km::LiveEngine::stutterRate)) < 1.0e-6f, "MIDI CC 74 (an Arturia's first knob) turns the STUTTER knob");
+                check (km::LiveEngine::knobValueText (km::LiveEngine::stutterRate, q.getLiveKnob (km::LiveEngine::stutterRate)) == "1/4", "...to 1/4");
+                q.learnLiveKnob (km::LiveEngine::echoAmount);
+                send (juce::MidiMessage::controllerEvent (1, 1, 50));   // (the mod wheel is never learned)
+                check (q.getLiveKnobLearning() == km::LiveEngine::echoAmount, "LEARN ignores the mod wheel");
+                send (juce::MidiMessage::controllerEvent (1, 21, 127));
+                check (q.getLiveKnobLearning() < 0 && q.getLiveKnobController (km::LiveEngine::echoAmount) == 21, "LEARN: the next knob you turn (CC 21) is ECHO's");
+                check (std::abs (q.getLiveKnob (km::LiveEngine::echoAmount) - 1.0f) < 1.0e-6f, "...and it moves ECHO straight away");
+                q.learnLiveKnob (km::LiveEngine::washAmount);
+                send (juce::MidiMessage::controllerEvent (1, 21, 10));
+                check (q.getLiveKnobController (km::LiveEngine::washAmount) == 21 && q.getLiveKnobController (km::LiveEngine::echoAmount) < 0,
+                       "one controller turns one knob (learning it for WASH takes it from ECHO)");
+                // the screen and the saved project
+                q.setLiveKnob (km::LiveEngine::pitchAmount, 0.25f, true, true);
+                juce::MemoryBlock st;
+                q.getStateInformation (st);
+                KoolaidProcessor r;
+                r.setStateInformation (st.getData(), (int) st.getSize());
+                check (std::abs (r.getLiveKnob (km::LiveEngine::pitchAmount) - 0.25f) < 1.0e-3f && std::abs (r.getLiveKnob (km::LiveEngine::stutterRate)) < 1.0e-3f,
+                       "the knobs are saved with the project");
+                check (r.getLiveKnobController (km::LiveEngine::washAmount) == 21 && r.getLiveKnobController (km::LiveEngine::filterAmount) == 76,
+                       "...and which keyboard knob turns which");
+                q.setLiveKnobController (km::LiveEngine::echoAmount, km::LiveEngine::defaultController (km::LiveEngine::echoAmount));
+                q.setLiveKnobController (km::LiveEngine::washAmount, km::LiveEngine::defaultController (km::LiveEngine::washAmount));
+                for (int k = 0; k < km::LiveEngine::numKnobs; ++k) q.setLiveKnob (k, km::LiveEngine::knobDefault (k), true, true);
+            }
             q.releaseResources();
         }
 
@@ -3199,7 +3255,7 @@ public:
                     }
                     ppq += block / spb;
                 }
-                check (waited, "LAUNCH (MIDI G#1) waits for the next bar line");
+                check (waited, "LAUNCH (MIDI E2) waits for the next bar line");
                 check (matched, "LAUNCH plays the edited transition from its OUT start, in time");
                 check (handedBack && q.getLaunchState() == 0, "after the transition, the track plays on untouched");
                 q.setPlayHead (nullptr);

@@ -78,7 +78,7 @@ public:
     bool hasEditor() const override { return true; }
 
     const juce::String getName() const override { return "Koolaid Man"; }
-    bool acceptsMidi() const override { return true; }   // LIVE PADS: notes C1-G1 hold the pads
+    bool acceptsMidi() const override { return true; }   // LIVE PADS: notes C1-D#2 hold the pads, controllers turn the knobs
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
@@ -105,11 +105,21 @@ public:
     bool isLivePadHeld (int pad) const;
 
     /** LAUNCH: plays the edited transition (OUT, seam, IN) from the next bar line, live, then
-        hands back to the track. Also MIDI note G#1, or the "Launch Transition" parameter. */
+        hands back to the track. Also MIDI note E2, or the "Launch Transition" parameter. */
     void launchTransition() { launchRequest.store (true); }
     int getLaunchState() const { return launchShown.load(); }   // 0 idle, 1 waiting for the bar, 2 playing
-    static constexpr int launchNote = 44;   // G#1
+    static constexpr int launchNote = 52;   // E2 (right after the two pad banks, C1-D#2)
     float getLiveActivity (int pad) const { return live.getActivity (pad); }
+
+    /** LIVE PADS knobs (0..1): set from the screen, host automation or a MIDI controller. */
+    float getLiveKnob (int k) const { return liveKnobNow[(size_t) juce::jlimit (0, km::LiveEngine::numKnobs - 1, k)].load(); }
+    void setLiveKnob (int k, float v, bool gestureStart, bool gestureEnd);
+    /** The MIDI controller (CC number) each knob listens to. */
+    int getLiveKnobController (int k) const { return liveKnobCC[(size_t) juce::jlimit (0, km::LiveEngine::numKnobs - 1, k)].load(); }
+    void setLiveKnobController (int k, int cc);
+    /** LEARN: the next MIDI controller that moves is given to knob k (-1 stops learning). */
+    void learnLiveKnob (int k) { liveLearn.store (k); }
+    int getLiveKnobLearning() const { return liveLearn.load(); }
 
     bool loadAudioFile (const juce::File& file, int slot, juce::String& error);
 
@@ -441,6 +451,13 @@ private:
     km::LiveEngine live;
     std::array<juce::AudioParameterBool*, km::LiveEngine::numPads> liveParams {};
     float midiHeld[km::LiveEngine::numPads] {};
+    std::array<juce::AudioParameterFloat*, km::LiveEngine::numKnobs> liveKnobParams {};
+    std::array<std::atomic<float>, km::LiveEngine::numKnobs> liveKnobNow {};   // what the knobs are at (any source)
+    std::array<std::atomic<int>, km::LiveEngine::numKnobs> liveKnobCC {};
+    std::array<std::atomic<bool>, km::LiveEngine::numKnobs> liveKnobFromMidi {};   // (the timer copies it to the parameter)
+    std::array<std::atomic<float>, km::LiveEngine::numKnobs> liveKnobEcho {};      // (what the timer copied, so the audio thread doesn't take it back)
+    float liveKnobParamSeen[km::LiveEngine::numKnobs] {};                         // (audio thread)
+    std::atomic<int> liveLearn { -1 };
     double blockBpm = 120.0, blockPpq = 0.0, freePpq = 0.0;
     bool blockHasPpq = false, blockPlaying = false;
     double captureNextPpq = 0.0;

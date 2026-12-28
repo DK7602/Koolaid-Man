@@ -314,6 +314,104 @@ namespace
                 p.setUsingNonZeroWinding (false);
                 p.addRectangle (x + w * 0.2f + h * 0.2f, y + h * 0.4f, h * 0.6f, h * 0.2f);
                 break;
+            case MoveType::VocalThrow:   // a microphone with echo arcs
+            case MoveType::VocalChop:    // a microphone cut into slices
+            {
+                const float mw = h * 0.5f, mx = x + w * 0.08f;
+                p.addRoundedRectangle (mx, y, mw, h * 0.6f, mw * 0.5f);
+                juce::Path stand;
+                stand.addCentredArc (mx + mw * 0.5f, y + h * 0.42f, mw * 0.85f, h * 0.3f, 0.0f, juce::MathConstants<float>::halfPi, juce::MathConstants<float>::pi * 1.5f, true);
+                stand.startNewSubPath (mx + mw * 0.5f, y + h * 0.72f);
+                stand.lineTo (mx + mw * 0.5f, y + h);
+                juce::PathStrokeType (2.0f).createStrokedPath (stand, stand);
+                p.addPath (stand);
+                if (t == MoveType::VocalThrow)
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        juce::Path arc;
+                        const float rr = h * (0.22f + 0.17f * k);
+                        arc.addCentredArc (mx + mw * 1.2f, y + h * 0.32f, rr, rr, 0.0f, 0.55f, juce::MathConstants<float>::pi - 0.55f, true);
+                        juce::PathStrokeType (2.0f).createStrokedPath (arc, arc);
+                        p.addPath (arc);
+                    }
+                else
+                    for (int k = 0; k < 4; ++k)
+                        p.addRectangle (x + w * (0.52f + 0.13f * k), y + h * (k % 2 == 0 ? 0.15f : 0.35f), w * 0.07f, h * (k % 2 == 0 ? 0.7f : 0.3f));
+                break;
+            }
+            case MoveType::Radio:        // a little radio: box, speaker, antenna
+                p.addRoundedRectangle (x + w * 0.05f, y + h * 0.3f, w * 0.9f, h * 0.7f, 3.0f);
+                p.setUsingNonZeroWinding (false);
+                p.addEllipse (x + w * 0.14f, y + h * 0.42f, h * 0.46f, h * 0.46f);
+                p.addRectangle (x + w * 0.6f, y + h * 0.48f, w * 0.26f, h * 0.1f);
+                p.addRectangle (x + w * 0.6f, y + h * 0.68f, w * 0.26f, h * 0.1f);
+                {
+                    juce::Path ant;
+                    ant.startNewSubPath (x + w * 0.3f, y + h * 0.3f);
+                    ant.lineTo (x + w * 0.72f, y);
+                    juce::PathStrokeType (2.0f).createStrokedPath (ant, ant);
+                    p.addPath (ant);
+                }
+                break;
+            case MoveType::Freeze:       // a snowflake
+            {
+                const float cx = x + w * 0.5f, cy = y + h * 0.5f, rr = h * 0.5f;
+                juce::Path flake;
+                for (int k = 0; k < 3; ++k)
+                {
+                    const float a = juce::MathConstants<float>::pi * k / 3.0f;
+                    flake.startNewSubPath (cx - rr * std::cos (a), cy - rr * std::sin (a));
+                    flake.lineTo (cx + rr * std::cos (a), cy + rr * std::sin (a));
+                }
+                for (int k = 0; k < 6; ++k)
+                {
+                    const float a = juce::MathConstants<float>::pi * k / 3.0f;
+                    const float bx = cx + rr * 0.6f * std::cos (a), by = cy + rr * 0.6f * std::sin (a);
+                    flake.startNewSubPath (bx + rr * 0.3f * std::cos (a + 0.8f), by + rr * 0.3f * std::sin (a + 0.8f));
+                    flake.lineTo (bx, by);
+                    flake.lineTo (bx + rr * 0.3f * std::cos (a - 0.8f), by + rr * 0.3f * std::sin (a - 0.8f));
+                }
+                juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded).createStrokedPath (p, flake);
+                break;
+            }
+            case MoveType::Drive:        // a wave with its tops flattened (clipped)
+            {
+                juce::Path wv;
+                for (int k = 0; k <= 24; ++k)
+                {
+                    const float tt = k / 24.0f;
+                    const float v = juce::jlimit (-0.6f, 0.6f, 1.4f * std::sin (tt * juce::MathConstants<float>::twoPi * 1.5f));
+                    const float px = x + w * tt, py = y + h * (0.5f - 0.8f * v);
+                    if (k == 0) wv.startNewSubPath (px, py); else wv.lineTo (px, py);
+                }
+                juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded).createStrokedPath (p, wv);
+                break;
+            }
+            case MoveType::Resonator:    // a tuning fork
+            {
+                juce::Path fork;
+                const float cx = x + w * 0.5f;
+                fork.startNewSubPath (cx - w * 0.16f, y);
+                fork.lineTo (cx - w * 0.16f, y + h * 0.5f);
+                fork.quadraticTo (cx - w * 0.16f, y + h * 0.68f, cx, y + h * 0.68f);
+                fork.quadraticTo (cx + w * 0.16f, y + h * 0.68f, cx + w * 0.16f, y + h * 0.5f);
+                fork.lineTo (cx + w * 0.16f, y);
+                fork.startNewSubPath (cx, y + h * 0.68f);
+                fork.lineTo (cx, y + h);
+                juce::PathStrokeType (3.0f).createStrokedPath (p, fork);
+                // ringing lines either side
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    juce::Path ring;
+                    ring.startNewSubPath (cx + side * w * 0.32f, y + h * 0.1f);
+                    ring.lineTo (cx + side * w * 0.32f, y + h * 0.45f);
+                    ring.startNewSubPath (cx + side * w * 0.44f, y + h * 0.18f);
+                    ring.lineTo (cx + side * w * 0.44f, y + h * 0.37f);
+                    juce::PathStrokeType (1.8f).createStrokedPath (ring, ring);
+                    p.addPath (ring);
+                }
+                break;
+            }
             default: break;
         }
         g.setColour (juce::Colour (0xaa1a0b2a));
@@ -446,7 +544,9 @@ namespace
         int version = -1;
     };
 
-    /** LIVE PADS: eight pads you hold while the DAW plays (or trigger with MIDI notes C1-G1). */
+    /** LIVE PADS: sixteen pads you hold while the DAW plays (or trigger with MIDI notes C1-D#2: two
+        banks of eight, like a pad controller's banks A and B), eight knobs that set how they sound
+        (turned here or by a MIDI keyboard's knobs), and LAUNCH. */
     class LivePanel : public juce::Component, private juce::Timer
     {
     public:
@@ -456,11 +556,11 @@ namespace
             for (int i = 0; i < km::LiveEngine::numPads; ++i)
                 pads[(size_t) i] = padBounds (i);
         }
-        ~LivePanel() override { releaseHeld(); }   // closing the window mid-press must not leave a pad stuck on
+        ~LivePanel() override { releaseHeld(); proc.learnLiveKnob (-1); }   // closing the window mid-press must not leave a pad stuck on
         void visibilityChanged() override
         {
             if (isVisible()) startTimerHz (30);
-            else { stopTimer(); releaseHeld(); }
+            else { stopTimer(); releaseHeld(); if (proc.getLiveKnobLearning() >= 0) proc.learnLiveKnob (-1); }
         }
         void releaseHeld()
         {
@@ -468,42 +568,63 @@ namespace
             pressed = -1;
         }
 
+        static juce::Colour padColour (int i)
+        {
+            static const juce::uint32 colours[km::LiveEngine::numPads] = {
+                0xffff2d9b, 0xffb13cff, 0xff35e6f2, 0xffb4f53c, 0xffff8a3d, 0xff3d7dff, 0xffa36bff, 0xffff4b4b,
+                0xff22c7b8, 0xffe24bd2, 0xffb8f03a, 0xff5a7dff, 0xffffc23d, 0xffff5fa8, 0xff8fdcff, 0xffe0a84a };
+            return juce::Colour (colours[juce::jlimit (0, km::LiveEngine::numPads - 1, i)]);
+        }
+        /** The pad a knob belongs to (for its colour). */
+        static int knobPad (int k)
+        {
+            using E = km::LiveEngine;
+            static const int p[E::numKnobs] = { E::stutter, E::roll, E::filter, E::echo, E::wash, E::crush, E::pitchDown, E::gate };
+            return p[juce::jlimit (0, E::numKnobs - 1, k)];
+        }
+
         void paint (juce::Graphics& g) override
         {
             const auto& sk = Skin::get();
             const bool light = sk.getTheme() == Theme::light;
-            static const juce::uint32 colours[km::LiveEngine::numPads] = { 0xffff2d9b, 0xffb13cff, 0xff35e6f2, 0xffb4f53c,
-                                                                            0xffff8a3d, 0xff3d7dff, 0xffa36bff, 0xffff4b4b };
             for (int i = 0; i < km::LiveEngine::numPads; ++i)
             {
                 const auto r = pads[(size_t) i];
-                const juce::Colour c (colours[i]);
+                const auto c = padColour (i);
                 const float a = juce::jlimit (0.0f, 1.0f, shown[(size_t) i]);
                 const bool held = proc.isLivePadHeld (i) || a > 0.3f;
                 if (a > 0.02f)
                 {
                     g.setColour (c.withAlpha (0.35f * a));   // glow
-                    g.fillRoundedRectangle (r.expanded (5.0f), 18.0f);
+                    g.fillRoundedRectangle (r.expanded (4.0f), 14.0f);
                 }
                 juce::ColourGradient grad (c.withMultipliedBrightness (0.55f + 0.45f * a).withAlpha (light ? 0.75f + 0.25f * a : 0.45f + 0.55f * a), 0, r.getY(),
                                            c.darker (0.9f - 0.5f * a).withAlpha (light ? 0.85f : 0.6f + 0.4f * a), 0, r.getBottom(), false);
                 g.setGradientFill (grad);
-                g.fillRoundedRectangle (r, 14.0f);
+                g.fillRoundedRectangle (r, 11.0f);
                 g.setColour (juce::Colours::white.withAlpha (0.10f + 0.25f * a));
-                g.fillRoundedRectangle (r.withHeight (r.getHeight() * 0.42f).reduced (4.0f, 3.0f), 11.0f);   // 90s gloss
+                g.fillRoundedRectangle (r.withHeight (r.getHeight() * 0.42f).reduced (4.0f, 3.0f), 8.0f);   // 90s gloss
                 g.setColour (held ? juce::Colours::white : c.brighter (0.4f));
-                g.drawRoundedRectangle (r.reduced (1.0f), 14.0f, held ? 2.5f : 2.0f);
+                g.drawRoundedRectangle (r.reduced (1.0f), 11.0f, held ? 2.5f : 1.8f);
 
-                drawShadowText (g, km::LiveEngine::padName (i), r.reduced (12.0f, 0.0f).withTrimmedTop (r.getHeight() * 0.22f),
-                                sk.heavyItalic (30.0f), juce::Justification::centred, juce::Colours::white, juce::Colour (0x99000000));
+                // the name, shrunk to fit if it's long
+                const juce::String name (km::LiveEngine::padName (i));
+                auto font = sk.heavyItalic (21.0f);
+                const auto nameArea = r.reduced (6.0f, 0.0f).withTrimmedTop (r.getHeight() * 0.30f);
+                while (font.getHeight() > 13.0f && juce::GlyphArrangement::getStringWidth (font, name) > nameArea.getWidth() - 4.0f)
+                    font = font.withHeight (font.getHeight() - 0.5f);
+                drawShadowText (g, name, nameArea, font, juce::Justification::centred, juce::Colours::white, juce::Colour (0x99000000));
                 // the MIDI note in a pill
-                const juce::Rectangle<float> pill (r.getRight() - 50.0f, r.getY() + 8.0f, 42.0f, 20.0f);
+                const juce::Rectangle<float> pill (r.getRight() - 40.0f, r.getY() + 6.0f, 34.0f, 17.0f);
                 g.setColour (juce::Colour (0x8c000000));
-                g.fillRoundedRectangle (pill, 10.0f);
+                g.fillRoundedRectangle (pill, 8.5f);
                 g.setColour (juce::Colours::white.withAlpha (0.9f));
-                g.setFont (sk.bold (14.0f));
+                g.setFont (sk.bold (12.5f));
                 g.drawText (km::LiveEngine::noteName (i), pill, juce::Justification::centred);
             }
+            // the knobs
+            for (int k = 0; k < km::LiveEngine::numKnobs; ++k)
+                paintKnob (g, k);
             // LAUNCH: the edited transition from the next bar line
             {
                 const auto r = launchBounds();
@@ -517,34 +638,96 @@ namespace
                 g.drawRoundedRectangle (r.reduced (1.0f), 12.0f, on ? 2.5f : 1.5f);
                 const juce::String txt = st == 2 ? "LAUNCHED  -  PLAYING THE TRANSITION"
                                        : (st == 1 ? "WAITING FOR THE NEXT BAR..." : "LAUNCH THIS TRANSITION  (FROM THE NEXT BAR)");
-                drawShadowText (g, txt, r.withTrimmedRight (60.0f), sk.heavyItalic (22.0f), juce::Justification::centred,
+                drawShadowText (g, txt, r.withTrimmedRight (60.0f), sk.heavyItalic (21.0f), juce::Justification::centred,
                                 juce::Colours::white, juce::Colour (0x99000000));
                 const juce::Rectangle<float> pill (r.getRight() - 54.0f, r.getCentreY() - 10.0f, 44.0f, 20.0f);
                 g.setColour (juce::Colour (0x8c000000));
                 g.fillRoundedRectangle (pill, 10.0f);
                 g.setColour (juce::Colours::white.withAlpha (0.9f));
                 g.setFont (sk.bold (14.0f));
-                g.drawText (km::LiveEngine::noteName (KoolaidProcessor::launchNote - km::LiveEngine::firstNote), pill, juce::Justification::centred);
+                g.drawText (km::LiveEngine::midiNoteName (KoolaidProcessor::launchNote), pill, juce::Justification::centred);
             }
-            drawShadowText (g, "HOLD A PAD WHILE YOUR DAW PLAYS   /   MIDI NOTES C1-G#1   /   OR AUTOMATE THE \"LIVE\" PARAMETERS",
-                            { 8.0f, (float) getHeight() - 22.0f, (float) getWidth() - 16.0f, 20.0f }, sk.bold (14.0f),
-                            juce::Justification::centred, col::textDim, col::shadow);
         }
 
         void mouseDown (const juce::MouseEvent& e) override
         {
             if (launchBounds().contains (e.position)) { proc.launchTransition(); repaint(); return; }
+            const int k = knobAt (e.position);
+            if (k >= 0)
+            {
+                if (ccPill (k).contains (e.position))
+                {
+                    if (e.mods.isPopupMenu()) { showControllerMenu (k); return; }
+                    proc.learnLiveKnob (proc.getLiveKnobLearning() == k ? -1 : k);   // click again to stop
+                    repaint();
+                    return;
+                }
+                dragKnob = k;
+                dragStart = proc.getLiveKnob (k);
+                proc.setLiveKnob (k, dragStart, true, false);
+                return;
+            }
             pressed = padAt (e.position);
             if (pressed >= 0) proc.setLivePad (pressed, true);
         }
-        void mouseUp (const juce::MouseEvent&) override { releaseHeld(); }
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (dragKnob < 0) return;
+            const float v = juce::jlimit (0.0f, 1.0f, dragStart - (float) e.getDistanceFromDragStartY() / 140.0f);
+            proc.setLiveKnob (dragKnob, v, false, false);
+            repaint (knobCell (dragKnob).toNearestInt());
+        }
+        void mouseUp (const juce::MouseEvent&) override
+        {
+            if (dragKnob >= 0) { proc.setLiveKnob (dragKnob, proc.getLiveKnob (dragKnob), false, true); dragKnob = -1; repaint(); }
+            releaseHeld();
+        }
+        void mouseDoubleClick (const juce::MouseEvent& e) override
+        {
+            const int k = knobAt (e.position);
+            if (k >= 0 && ! ccPill (k).contains (e.position))
+            {
+                proc.setLiveKnob (k, km::LiveEngine::knobDefault (k), true, true);
+                repaint();
+            }
+        }
+        void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+        {
+            const int k = knobAt (e.position);
+            if (k < 0 || w.deltaY == 0.0f) return;
+            using E = km::LiveEngine;
+            float v = proc.getLiveKnob (k);
+            if (k == E::stutterRate || k == E::rollRate || k == E::gateRate)
+            {
+                // the three lengths: one step at a time
+                const int zone = juce::jlimit (0, 2, (int) (v * 3.0f));
+                v = (juce::jlimit (0, 2, zone + (w.deltaY > 0 ? 1 : -1)) + 0.5f) / 3.0f;
+            }
+            else
+                v = juce::jlimit (0.0f, 1.0f, v + (w.deltaY > 0 ? 0.05f : -0.05f));
+            proc.setLiveKnob (k, v, true, true);
+            repaint (knobCell (k).toNearestInt());
+        }
         void mouseMove (const juce::MouseEvent& e) override
         {
             if (launchBounds().contains (e.position))
             {
                 hoverPad = 99;
                 if (setTooltipText) setTooltipText ("Plays the transition you're editing (its OUT part, the seam and its IN part) from the next bar line, "
-                                                    "then hands back to your track. MIDI G#1 or the \"Launch Transition\" parameter do the same.");
+                                                    "then hands back to your track. MIDI E2 or the \"Launch Transition\" parameter do the same.");
+                return;
+            }
+            const int k = knobAt (e.position);
+            if (k >= 0)
+            {
+                const int id = 100 + k + (ccPill (k).contains (e.position) ? 50 : 0);
+                if (id != hoverPad && setTooltipText)
+                {
+                    hoverPad = id;
+                    setTooltipText (id >= 150 ? juce::String ("Click, then turn a knob on your MIDI keyboard: that knob turns this one. Click again to stop. "
+                                                              "Right-click to put it back to its Arturia knob or to forget it.")
+                                              : juce::String (km::LiveEngine::knobHint (k)) + " (drag up / down, double-click to reset)");
+                }
                 return;
             }
             const int p = padAt (e.position);
@@ -556,22 +739,97 @@ namespace
     private:
         juce::Rectangle<float> padBounds (int i) const
         {
-            const int col = i % 4, row = i / 4;
-            const float w = (950.0f - 3.0f * 12.0f) / 4.0f, h = 84.0f;
-            return { 8.0f + col * (w + 12.0f), 8.0f + row * (h + 10.0f), w, h };
+            const int col = i % km::LiveEngine::bankSize, row = i / km::LiveEngine::bankSize;
+            const float w = (946.0f - 7.0f * 6.0f) / 8.0f, h = 60.0f;
+            return { 8.0f + col * (w + 6.0f), 6.0f + row * (h + 6.0f), w, h };
         }
-        juce::Rectangle<float> launchBounds() const { return { 8.0f, 196.0f, 950.0f, 30.0f }; }
+        juce::Rectangle<float> knobCell (int k) const
+        {
+            const auto p = padBounds (k);
+            return { p.getX(), 140.0f, p.getWidth(), 66.0f };
+        }
+        juce::Rectangle<float> ccPill (int k) const
+        {
+            const auto c = knobCell (k);
+            return { c.getX() + 50.0f, c.getBottom() - 21.0f, c.getWidth() - 52.0f, 18.0f };
+        }
+        juce::Rectangle<float> launchBounds() const { return { 8.0f, 212.0f, 946.0f, 30.0f }; }
         int padAt (juce::Point<float> p) const
         {
             for (int i = 0; i < km::LiveEngine::numPads; ++i)
                 if (pads[(size_t) i].contains (p)) return i;
             return -1;
         }
+        int knobAt (juce::Point<float> p) const
+        {
+            for (int k = 0; k < km::LiveEngine::numKnobs; ++k)
+                if (knobCell (k).contains (p)) return k;
+            return -1;
+        }
+        void paintKnob (juce::Graphics& g, int k)
+        {
+            const auto& sk = Skin::get();
+            const auto cell = knobCell (k);
+            const auto c = padColour (knobPad (k));
+            const float v = proc.getLiveKnob (k);
+            // the cell
+            g.setColour (juce::Colour (0x59000000));
+            g.fillRoundedRectangle (cell, 9.0f);
+            g.setColour (c.withAlpha (0.55f));
+            g.drawRoundedRectangle (cell.reduced (0.5f), 9.0f, 1.2f);
+            // the knob
+            const juce::Point<float> ctr (cell.getX() + 26.0f, cell.getY() + 33.0f);
+            const float rad = 19.0f, a0 = juce::MathConstants<float>::pi * 1.25f, a1 = juce::MathConstants<float>::pi * 2.75f;
+            const float av = a0 + (a1 - a0) * v;
+            g.setColour (juce::Colour (0xff15121c));
+            g.fillEllipse (juce::Rectangle<float> (rad * 2.0f, rad * 2.0f).withCentre (ctr));
+            juce::Path track, arc;
+            track.addCentredArc (ctr.x, ctr.y, rad - 3.0f, rad - 3.0f, 0.0f, a0, a1, true);
+            arc.addCentredArc (ctr.x, ctr.y, rad - 3.0f, rad - 3.0f, 0.0f, a0, av, true);
+            g.setColour (juce::Colours::white.withAlpha (0.18f));
+            g.strokePath (track, juce::PathStrokeType (3.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour (c.brighter (0.2f));
+            g.strokePath (arc, juce::PathStrokeType (3.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            const juce::Point<float> tip (ctr.x + (rad - 8.0f) * std::sin (av), ctr.y - (rad - 8.0f) * std::cos (av));
+            g.setColour (juce::Colours::white);
+            g.drawLine ({ ctr, tip }, 2.5f);
+            // its name, value and keyboard knob
+            const float tx = cell.getX() + 50.0f, tw = cell.getWidth() - 52.0f;
+            drawShadowText (g, km::LiveEngine::knobName (k), { tx, cell.getY() + 3.0f, tw, 18.0f }, sk.bold (14.0f),
+                            juce::Justification::centredLeft, col::text, col::shadow);
+            drawShadowText (g, km::LiveEngine::knobValueText (k, v), { tx, cell.getY() + 21.0f, tw, 20.0f }, sk.heavyItalic (17.0f),
+                            juce::Justification::centredLeft, c.brighter (0.5f), col::shadow);
+            const auto pill = ccPill (k);
+            const bool learning = proc.getLiveKnobLearning() == k;
+            const int cc = proc.getLiveKnobController (k);
+            g.setColour (learning ? (((blink / 6) % 2 == 0) ? col::hotPink : col::hotPink.darker (0.6f)) : juce::Colour (0x8c000000));
+            g.fillRoundedRectangle (pill, 9.0f);
+            g.setColour (juce::Colours::white.withAlpha (0.92f));
+            g.setFont (sk.bold (12.0f));
+            g.drawText (learning ? juce::String ("TURN ONE") : (cc >= 0 ? "CC " + juce::String (cc) : juce::String ("LEARN")), pill, juce::Justification::centred);
+        }
+        void showControllerMenu (int k)
+        {
+            juce::PopupMenu m;
+            const int def = km::LiveEngine::defaultController (k);
+            m.addItem (1, "Learn: turn a knob on your keyboard");
+            m.addItem (2, "Back to the Arturia knob (CC " + juce::String (def) + ")");
+            m.addItem (3, "No keyboard knob");
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [this, k, def] (int r)
+            {
+                if (r == 1) proc.learnLiveKnob (k);
+                if (r == 2) proc.setLiveKnobController (k, def);
+                if (r == 3) proc.setLiveKnobController (k, -1);
+                repaint();
+            });
+        }
         void setTooltipFor (int p)
         {
             if (p == hoverPad) return;
             hoverPad = p;
-            if (setTooltipText) setTooltipText (p >= 0 ? juce::String (km::LiveEngine::padHint (p)) + "  (MIDI " + km::LiveEngine::noteName (p) + ")" : juce::String());
+            if (setTooltipText) setTooltipText (p >= 0 ? juce::String (km::LiveEngine::padHint (p)) + "  (MIDI " + km::LiveEngine::noteName (p)
+                                                         + (p < km::LiveEngine::bankSize ? ", pad bank A)" : ", pad bank B)")
+                                                       : juce::String());
         }
         void timerCallback() override
         {
@@ -583,13 +841,25 @@ namespace
                 const float a = juce::jmax (proc.getLiveActivity (i), proc.isLivePadHeld (i) ? 1.0f : 0.0f);
                 if (std::abs (a - shown[(size_t) i]) > 0.01f) { shown[(size_t) i] = a; changed = true; }
             }
+            // the knobs follow the keyboard (and the learn pill blinks)
+            for (int k = 0; k < km::LiveEngine::numKnobs; ++k)
+            {
+                const float v = proc.getLiveKnob (k);
+                const int cc = proc.getLiveKnobController (k);
+                if (std::abs (v - knobShown[(size_t) k]) > 1.0e-4f || cc != ccShown[(size_t) k]) { knobShown[(size_t) k] = v; ccShown[(size_t) k] = cc; changed = true; }
+            }
+            if (proc.getLiveKnobLearning() >= 0 || learnShown) { learnShown = proc.getLiveKnobLearning() >= 0; changed = true; }
             if (changed) repaint();
         }
 
         KoolaidProcessor& proc;
         std::array<juce::Rectangle<float>, km::LiveEngine::numPads> pads;
         std::array<float, km::LiveEngine::numPads> shown {};
-        int pressed = -1, hoverPad = -2, blink = 0, lastLaunch = 0;
+        std::array<float, km::LiveEngine::numKnobs> knobShown {};
+        std::array<int, km::LiveEngine::numKnobs> ccShown {};
+        int pressed = -1, hoverPad = -2, blink = 0, lastLaunch = 0, dragKnob = -1;
+        float dragStart = 0.0f;
+        bool learnShown = false;
     };
 
     /** A LivePanel with a tooltip. */
@@ -628,7 +898,7 @@ namespace
                 g.setColour (col::lavender.withAlpha (0.7f));
                 g.drawRoundedRectangle (r.reduced (0.5f), r.getHeight() * 0.5f, 1.0f);
             }
-            drawShadowText (g, text, r, Skin::get().heavyItalic (17.0f), juce::Justification::centred,
+            drawShadowText (g, text, r, Skin::get().heavyItalic (16.0f), juce::Justification::centred,
                             active ? juce::Colours::white : col::text,
                             active ? juce::Colour (0x8c000000) : col::shadow);
         }
@@ -862,6 +1132,13 @@ EffectCards::EffectCards (KoolaidProcessor& p, MoveStackView& s, juce::Component
         { MoveType::DrumFill,      { 707, 752, 229, 109 }, 0.08f, "LEVEL", "LENGTH", "A drum fill made from your own detected drums: snare run, kick run, trap fill or tom fill" },
         { MoveType::HalfTime,      { 948, 752, 229, 109 }, 0.70f, "MIX", "LENGTH", "Half-time or double-time feel right before the seam (same pitch), or a tape slow-down" },
         { MoveType::StopTime,      { 1189, 752, 229, 109 }, 0.00f, "DEPTH", "LENGTH", "Everything cuts except one part (the lows, the top, the vocal or the drum hits) right before the seam" },
+        // pro fx page
+        { MoveType::VocalThrow, { 466, 630, 306, 109 }, 0.78f, "AMOUNT", "LENGTH", "The vocal's last word thrown into echoes and / or a big plate that ring on over the drop (the beat stays as it is)" },
+        { MoveType::VocalChop,  { 790, 630, 306, 109 }, 0.84f, "LEVEL", "LENGTH", "The vocal's last word chopped up and stuttered into the drop: faster and faster, climbing the key, or glitched" },
+        { MoveType::Radio,      { 1114, 630, 306, 109 }, 0.10f, "AMOUNT", "LENGTH", "The music squeezed into a small radio, a telephone or a megaphone, then full and huge again on the drop" },
+        { MoveType::Freeze,     { 466, 752, 306, 109 }, 0.55f, "MIX", "LENGTH", "One moment of the music held and stretched (no rhythm) right up to the drop: steady, swelling, or fading away" },
+        { MoveType::Drive,      { 790, 752, 306, 109 }, 0.05f, "DRIVE", "LENGTH", "Warm saturation that grows through the build (tape, tube or overdrive) and cuts clean on the drop" },
+        { MoveType::Resonator,  { 1114, 752, 306, 109 }, 0.68f, "LEVEL", "LENGTH", "A metallic ringing tuned to your song's key, swelling into the drop and ringing on for a moment after it" },
     };
     for (auto& d : wides)
     {
@@ -943,12 +1220,12 @@ EffectCards::EffectCards (KoolaidProcessor& p, MoveStackView& s, juce::Component
     }
 
     const std::pair<juce::Rectangle<int>, const char*> tabDefs[] = {
-        { { 848, 589, 108, 23 }, "MAIN MOVES" }, { { 961, 589, 116, 23 }, "BUILD & DROP" }, { { 1082, 589, 92, 23 }, "FX MOVES" },
-        { { 1179, 589, 142, 23 }, "TRANSITION" }, { { 1326, 589, 96, 23 }, "LIVE PADS" } };
-    for (int i = 0; i < 5; ++i)
+        { { 848, 589, 100, 23 }, "MAIN MOVES" }, { { 952, 589, 108, 23 }, "BUILD & DROP" }, { { 1064, 589, 82, 23 }, "FX MOVES" },
+        { { 1150, 589, 102, 23 }, "TRANSITION" }, { { 1256, 589, 72, 23 }, "PRO FX" }, { { 1332, 589, 88, 23 }, "LIVE PADS" } };
+    for (int i = 0; i < 6; ++i)
     {
         auto t = std::make_unique<PageTab> (tabDefs[i].first, tabDefs[i].second);
-        t->onClick = [this, i] { setPage (i); };
+        t->onClick = [this, i] { setPage (tabPage[i]); };
         parent.addAndMakeVisible (*t);
         tabs.push_back (std::move (t));
     }
@@ -959,7 +1236,7 @@ EffectCards::EffectCards (KoolaidProcessor& p, MoveStackView& s, juce::Component
 
 void EffectCards::setPage (int p)
 {
-    page = juce::jlimit (0, 4, p);
+    page = juce::jlimit (0, 5, p);
     page2Panel->setVisible (page >= 1);
     if (page >= 1) page2Panel->toFront (false);
     livePanel->setVisible (page == 4);
@@ -971,7 +1248,7 @@ void EffectCards::setPage (int p)
             if (c->page == page && page >= 1) comp->toFront (false);
         }
     for (size_t i = 0; i < tabs.size(); ++i)
-        static_cast<PageTab*> (tabs[i].get())->setActive ((int) i == page);
+        static_cast<PageTab*> (tabs[i].get())->setActive (tabPage[i] == page);
     if (onPageChanged) onPageChanged();
 }
 

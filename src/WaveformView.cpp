@@ -717,6 +717,12 @@ juce::Colour WaveformView::moveColour (km::MoveType t)
         case T::Width:     return juce::Colour (0xff5aa0ff);
         case T::Scratch:   return juce::Colour (0xffff7a52);
         case T::PreVerb:   return juce::Colour (0xfff5d94a);
+        case T::VocalThrow: return juce::Colour (0xff4fd8ff);
+        case T::VocalChop: return juce::Colour (0xffff5fd0);
+        case T::Radio:     return juce::Colour (0xffe0b25a);
+        case T::Freeze:    return juce::Colour (0xff9fe8ff);
+        case T::Drive:     return juce::Colour (0xffff6040);
+        case T::Resonator: return juce::Colour (0xffd0a0ff);
         default: break;
     }
     return col::lavender;

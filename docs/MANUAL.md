@@ -393,7 +393,24 @@ From the seam on, the song **is** song B: the transition's moves work across the
 ## Export and launch
 
 - **EXPORT > THIS TRANSITION** writes just the transition you're editing: its OUT part, the seam, its IN part and anything ringing on after it, in whole bars. Drop it at the bar the button tells you. **THIS TRANSITION: STEMS** does the same as music + fx.
-- **LAUNCH** (on the Live Pads page, MIDI note **G#1**, or the **Launch Transition** parameter) plays the transition you're editing **from the next bar line** while your DAW runs, then hands back to your track. It's for performing, or for trying a transition on any part of your song.
+- **LAUNCH** (on the Live Pads page, MIDI note **E2**, or the **Launch Transition** parameter) plays the transition you're editing **from the next bar line** while your DAW runs, then hands back to your track. It's for performing, or for trying a transition on any part of your song.
+
+# Pro FX Moves (Page 5)
+
+Click **PRO FX** in the cards panel's title bar. These six moves work like all the others: they go in the moves stack, their card sets the mode, the knob and the length (the end of the build), and you can lock, stack and combine them.
+
+**The vocal moves find your vocal by themselves.** Koolaid Man listens for the voice in the middle of your mix, lifts it out from the beat and works on just the vocal. No vocal stem needed. (It works best on a lead vocal in the centre, as most are.)
+
+- **Vocal Throw**: your vocal at the end of the build is thrown into **echoes**, a big **plate reverb**, or **both**, and they ring on **over the drop** for two or three bars. Only the vocal goes in, so the beat stays clean and the drop still punches. The **AMOUNT** knob sets how long and how loud the throw rings.
+- **Vocal Chop**: the strongest word of your vocal at the start of the move is cut up in time, **in place of** the vocal:
+  - *Stutter*: 1/8s, then 1/16s, then 1/32s, speeding up into the drop.
+  - *Scale Climb*: the word climbs up your key's scale to the octave.
+  - *Glitch*: a pattern of rests, repeats, backwards and octave-down hits.
+  - The **LEVEL** knob sets how loud the chops are.
+- **Radio**: the build squeezed into a small speaker: *Radio*, *Telephone* (thinner and more distorted) or *Megaphone* (with a hollow horn). The full sound slams back in at the drop, which makes it hit even harder. **AMOUNT** sets how small the speaker gets.
+- **Freeze**: the moment just before the move is held and stretched out into one smooth sound with no beat in it: *Hold* (steady), *Swell* (grows into the drop) or *Fade Out* (dies away to nothing before the drop). The bass is left out of it, so your drop's kick lands clean. **MIX** sets how much of the music the freeze replaces.
+- **Drive**: warm saturation that grows through the build and cuts clean at the drop: *Tape* (soft and warm), *Tube* (rich, with a smooth top) or *Overdrive* (gritty, pushed mids). The sub stays clean. **DRIVE** sets how hard.
+- **Key Resonator**: the music rings through tuned strings set to **your key's chord**, so the build starts to sing, then rings out over the drop: *Metallic*, *Strings* or *Glass* (high and shimmering). **LEVEL** sets how loud.
 
 # Working away from home (Song Savant)
 
@@ -448,28 +465,55 @@ Expect a quick listen-and-tweak pass: moves sound different on real sounds, but 
 
 **Your own Impact, Sub Boom, Riser and Reverse Crash samples** are remembered by **their drive**, not its letter: on your SanDisk drive they're found whether Windows calls it E: or D:. If a sample isn't there (the drive isn't plugged in), the built-in sound plays instead and Koolaid Man tells you.
 
-# Live Pads (Page 5)
+# Live Pads (Page 6)
 
-Click **LIVE PADS** in the cards panel's title bar. These eight pads are **real-time** drop moves. You perform them on top of your track while your DAW plays, instead of rendering them into the build. Everything locks to your session's tempo.
+Click **LIVE PADS** in the cards panel's title bar. These sixteen pads are **real-time** drop moves. You perform them on top of your track while your DAW plays, instead of rendering them into the build. Everything locks to your session's tempo.
 
-What each pad does while you hold it:
+What each pad does while you hold it. The top row (MIDI C1 to G1):
 
-- **STUTTER** (MIDI C1): Repeats the 1/8 note you're in, locked to the beat.
-- **ROLL** (MIDI C#1): A stutter that rolls faster every beat you hold it: 1/16, 1/32, 1/64.
-- **FILTER** (MIDI D1): Low-pass sweep down over 2 bars; opens back up when you let go.
-- **RISER** (MIDI D#1): High-pass sweep up plus a rising noise riser.
-- **TAPE STOP** (MIDI E1): The tape slows to a stop over one beat; let go to bring the track back.
-- **ECHO OUT** (MIDI F1): Throws that moment into dotted-1/8 ping-pong echoes and drops the track out under them.
-- **WASH** (MIDI F#1): A huge reverb swells up, then rings out when you let go.
-- **CUT** (MIDI G1): Silence (the breath before the drop). Echo and reverb tails keep ringing through it.
+- **STUTTER** (C1): Repeats the note you're in, locked to the beat (a 1/8 note, or the length on the STUTTER knob).
+- **ROLL** (C#1): A stutter that rolls twice as fast every beat you hold it (it starts at the ROLL knob's length).
+- **FILTER** (D1): Low-pass sweep down over 2 bars; opens back up when you let go.
+- **RISER** (D#1): High-pass sweep up plus a rising noise riser.
+- **TAPE STOP** (E1): The tape slows to a stop over one beat; let go to bring the track back.
+- **ECHO OUT** (F1): Throws that moment into dotted-1/8 ping-pong echoes and drops the track out under them.
+- **WASH** (F#1): A huge reverb swells up, then rings out when you let go.
+- **CUT** (G1): Silence (the breath before the drop). Echo and reverb tails keep ringing through it.
+
+The bottom row (MIDI G#1 to D#2):
+
+- **REVERSE** (G#1): Plays the track backwards from the moment you press. Let go and it's straight back in time.
+- **BACKSPIN** (A1): A DJ backspin: the record is flicked backwards and spins down to a stop. Let go to drop the track back in.
+- **BITCRUSH** (A#1): Crushes the sound to fewer bits and a lower sample rate, for a gritty, lo-fi sound.
+- **PITCH DOWN** (B1): Dives the pitch down (an octave, or what the PITCH knob says) while the tempo stays the same.
+- **GATE** (C2): Chops the sound on and off in time: 1/8, 1/16 or 1/32 notes (the GATE knob).
+- **FLANGER** (C#2): A jet-plane flanger sweeping once a bar.
+- **FREEZE** (D2): Holds the moment you press and stretches it out into one smooth sound, with no beat in it.
+- **RADIO** (D#2): Squeezes the track into a small, crunchy radio speaker, at the same loudness.
 
 Pads can be combined. For example, hold **WASH** for a bar, then hit **CUT** right before the drop: the reverb tail rings into the silence.
+
+## The knobs
+
+Under the pads are eight knobs that set how the pads sound. **Drag** a knob up or down (or use the mouse wheel), and **double-click** it to put it back to its normal setting.
+
+- **STUTTER** and **ROLL**: the length of the repeated slice, **1/4, 1/8 or 1/16** note.
+- **FILTER**: how far FILTER sweeps down (and how far RISER's filter goes up).
+- **ECHO**: how long ECHO OUT's echoes ring on.
+- **WASH**: how big and long WASH's reverb is.
+- **CRUSH**: how crushed BITCRUSH sounds.
+- **PITCH**: how far PITCH DOWN dives: from 2 semitones to a full octave.
+- **GATE**: how fast GATE chops: 1/8, 1/16 or 1/32 note.
+
+**The knobs on your MIDI keyboard turn them too.** They're already set up for an **Arturia MiniLab 3**: its eight knobs, left to right, turn these eight. The little pill under each knob shows which keyboard knob turns it (CC 74 and so on). On another keyboard, or if a knob doesn't move anything, teach it (it takes two seconds):
+
+To use a different keyboard knob: **click the pill** (it blinks **TURN ONE**), then turn the knob you want on your keyboard. Done. Click it again to cancel. **Right-click** the pill to put it back to its Arturia knob or to unhook it. Each keyboard knob turns one of them, and your choices are saved with the project. The knobs are parameters too (**Live Stutter Length** and so on), so you can automate them.
 
 ## Three ways to play them
 
 - **Click and hold** a pad on screen.
-- **MIDI notes C1 to G1** (notes 36 to 43). (G#1 is **LAUNCH**: see Transitions.) Velocity sets how hard the pad hits. In Cubase: add a MIDI track and set its **output** to **Koolaid Man** (it shows up in the MIDI output list once Koolaid Man is on an audio track). Draw notes on the grid for perfectly timed gestures, or play them from a pad controller with the track record-enabled.
-- **Automation**: each pad is also a parameter (**Live Stutter**, **Live Roll**, and so on). Draw them in an automation lane. If you click the on-screen pads with the track's automation in **Write** mode, Cubase records your performance as automation.
+- **MIDI notes C1 to D#2** (notes 36 to 51). On an Arturia keyboard, **pad bank A** plays the top row and **pad bank B** plays the bottom row. (E2 is **LAUNCH**: see Transitions.) Velocity sets how hard the pad hits. In Cubase: add a MIDI track and set its **output** to **Koolaid Man** (it shows up in the MIDI output list once Koolaid Man is on an audio track). Draw notes on the grid for perfectly timed gestures, or play them from your keyboard with the track record-enabled.
+- **Automation**: each pad is also a parameter (**Live Stutter**, **Live Reverse**, and so on). Draw them in an automation lane. If you click the on-screen pads with the track's automation in **Write** mode, Cubase records your performance as automation.
 
 ## Keeping the result
 

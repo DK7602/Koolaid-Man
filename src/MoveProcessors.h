@@ -61,6 +61,8 @@ juce::AudioBuffer<float> timeStretched (const juce::AudioBuffer<float>&, double 
 void pitchShifted (juce::AudioBuffer<float>&, double sampleRate, double semitones);
 /** Zero-phase low-pass (x - lowpass(x) is the exact complementary high-pass). */
 juce::AudioBuffer<float> zeroPhaseLowpassed (const juce::AudioBuffer<float>&, double sampleRate, double cutoffHz);
+/** The lead vocal of a stereo mix, as Vocal Throw and Vocal Chop find it (on both sides). */
+juce::AudioBuffer<float> vocalIsolated (const juce::AudioBuffer<float>&, double sampleRate);
 
 double stutterSpanBeats (float knob, double beatsPerBar);
 double filterCutoff (float knob);

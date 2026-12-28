@@ -271,6 +271,433 @@ static double tonalShare (const juce::AudioBuffer<float>& b, double sr, const st
 
 int songSavantTests();   // (SongSavantTest.cpp)
 
+/** A song with a sung lead vocal in the middle (formant-shaped, with vibrato and syllables),
+    over centred drums and bass, a wide pad and a guitar panned left. Returns the mix; the vocal
+    alone and the band alone go into 'vocal' and 'band'. */
+static juce::AudioBuffer<float> makeVocalSong (double sr, double bpm, int bars, juce::AudioBuffer<float>& vocal, juce::AudioBuffer<float>& band)
+{
+    const double spb = sr * 60.0 / bpm;
+    const int n = (int) (spb * 4 * bars);
+    band = makeBeat (sr, bpm, bars, false);
+    vocal.setSize (2, n);
+    vocal.clear();
+    const double tp = juce::MathConstants<double>::twoPi;
+    juce::Random rng (7);
+    // the band: bass (centre), a wide detuned pad (different on each side), a guitar on the left
+    double ph[8] {};
+    for (int i = 0; i < n; ++i)
+    {
+        const double t = i / sr;
+        const int bar = (int) (i / (spb * 4));
+        const double root = (bar % 2 == 0) ? 55.0 : 49.0;
+        ph[0] += root / sr;
+        const float bass = (float) (0.22 * std::sin (tp * ph[0]));
+        ph[1] += 220.0 * 1.004 / sr; ph[2] += 261.63 * 0.997 / sr; ph[3] += 329.63 * 1.003 / sr;
+        ph[4] += 220.0 * 0.995 / sr; ph[5] += 261.63 * 1.005 / sr; ph[6] += 329.63 * 0.996 / sr;
+        auto saw = [] (double p) { return 2.0 * (p - std::floor (p)) - 1.0; };
+        const float padL = (float) (0.025 * (saw (ph[1]) + saw (ph[2]) + saw (ph[3]))), padR = (float) (0.025 * (saw (ph[4]) + saw (ph[5]) + saw (ph[6])));
+        const double gt = std::fmod (t, 60.0 / bpm * 0.5);
+        const float gtr = (float) (0.09 * std::sin (tp * 392.0 * t) * std::exp (-gt * 9.0) + 0.04 * std::sin (tp * 784.0 * t) * std::exp (-gt * 14.0));
+        band.addSample (0, i, bass + padL + gtr * 0.85f);
+        band.addSample (1, i, bass + padR + gtr * 0.15f);
+    }
+    // the vocal: a note per beat (A minor), sung on the first 3 beats of every bar
+    const double notes[8] = { 440.0, 392.0, 349.23, 329.63, 293.66, 329.63, 392.0, 440.0 };
+    juce::IIRFilter f1, f2, f3;
+    f1.setCoefficients (juce::IIRCoefficients::makeBandPass (sr, 750.0, 5.0));
+    f2.setCoefficients (juce::IIRCoefficients::makeBandPass (sr, 1150.0, 6.0));
+    f3.setCoefficients (juce::IIRCoefficients::makeBandPass (sr, 2800.0, 8.0));
+    double vph = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const double beatPos = i / spb;
+        const int beat = (int) beatPos;
+        const double inBeat = beatPos - beat;
+        const bool sing = beat % 4 != 3;
+        const double f0 = notes[(size_t) (beat % 8)] * (1.0 + 0.006 * std::sin (tp * 5.5 * i / sr));
+        vph += f0 / sr;
+        double src = 2.0 * (vph - std::floor (vph)) - 1.0;   // a glottal-ish buzz
+        src += 0.15 * (rng.nextFloat() * 2.0f - 1.0f);        // breath
+        const float env = sing ? (float) (juce::jmin (1.0, inBeat / 0.06) * juce::jmin (1.0, (0.92 - inBeat) / 0.1)) : 0.0f;
+        const float x = (float) src * juce::jmax (0.0f, env);
+        const float y = f1.processSingleSampleRaw (x) * 1.0f + f2.processSingleSampleRaw (x) * 0.7f + f3.processSingleSampleRaw (x) * 0.35f;
+        vocal.setSample (0, i, y * 0.5f);
+        vocal.setSample (1, i, y * 0.5f);
+    }
+    juce::AudioBuffer<float> mix (band);
+    for (int ch = 0; ch < 2; ++ch) mix.addFrom (ch, 0, vocal, ch, 0, n);
+    return mix;
+}
+
+/** How well the vocal finder works on a mix where the vocal is known: the vocal's level over the
+    error's (SDR), and how much of the band alone comes out as "vocal" (leak, in dB vs the vocal). */
+static int vocalIsolationTest (double sr, const juce::File& outDir)
+{
+    juce::AudioBuffer<float> vocal, band;
+    const auto mix = makeVocalSong (sr, 120.0, 4, vocal, band);
+    const auto iso = vocalIsolated (mix, sr);
+    const auto leak = vocalIsolated (band, sr);
+    const int n = mix.getNumSamples();
+    // (compared above 150 Hz, where the finder works: the voice's own lows are not kept)
+    double ev = 0.0, ee = 0.0, el = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const double v = vocal.getSample (0, i), e = iso.getSample (0, i) - v;
+        ev += v * v; ee += e * e; el += (double) leak.getSample (0, i) * leak.getSample (0, i);
+    }
+    const double sdr = 10.0 * std::log10 (ev / juce::jmax (1.0e-12, ee));
+    const double leakDb = 10.0 * std::log10 (juce::jmax (1.0e-12, el) / ev);
+    std::cout << "vocal finder: SDR " << juce::String (sdr, 1) << " dB, band leak " << juce::String (leakDb, 1) << " dB\n";
+    writeWav (outDir, "vocal finder - mix", mix, sr);
+    writeWav (outDir, "vocal finder - found", iso, sr);
+    writeWav (outDir, "vocal finder - band leak", leak, sr);
+    int fails = 0;
+    if (sdr < 4.0) { std::cout << "FAIL: the vocal finder's SDR is only " << sdr << " dB\n"; ++fails; }
+    if (leakDb > -12.0) { std::cout << "FAIL: the vocal finder lets the band through (" << leakDb << " dB)\n"; ++fails; }
+    return fails;
+}
+
+/** LIVE PADS (the real-time engine). */
+static int livePadTests (double sr)
+{
+
+        const double lbpm = 120.0, spbL = 60.0 * sr / lbpm;
+        const int total = (int) (spbL * 24);   // 6 bars
+        juce::AudioBuffer<float> in (2, total);
+        juce::Random lr (3);
+        for (int i = 0; i < total; ++i)
+        {
+            const double t = i / sr;
+            const float v = 0.3f * (float) std::sin (juce::MathConstants<double>::twoPi * (200.0 + 40.0 * t) * t);
+            in.setSample (0, i, v);
+            in.setSample (1, i, v * 0.8f + 0.05f * (lr.nextFloat() - 0.5f));
+        }
+        juce::AudioBuffer<float> noiseIn (2, total);
+        for (int i = 0; i < total; ++i) { noiseIn.setSample (0, i, 0.2f * (lr.nextFloat() * 2 - 1)); noiseIn.setSample (1, i, 0.2f * (lr.nextFloat() * 2 - 1)); }
+
+        struct Ev { double beat; int pad; float value; };
+        auto run = [&] (const juce::AudioBuffer<float>& src, std::vector<Ev> evs, int channels = 2, std::vector<float> knobs = {})
+        {
+            const float* kn = knobs.size() == (size_t) LiveEngine::numKnobs ? knobs.data() : nullptr;
+            LiveEngine le;
+            le.prepare (sr, 512);
+            juce::AudioBuffer<float> out (channels, src.getNumSamples());
+            for (int ch = 0; ch < channels; ++ch) out.copyFrom (ch, 0, src, ch, 0, src.getNumSamples());
+            float held[LiveEngine::numPads] {};
+            std::sort (evs.begin(), evs.end(), [] (const Ev& a, const Ev& b) { return a.beat < b.beat; });
+            size_t e = 0;
+            for (int b0 = 0; b0 < out.getNumSamples(); b0 += 512)
+            {
+                const int b1 = juce::jmin (out.getNumSamples(), b0 + 512);
+                int pos = b0;
+                while (e < evs.size() && (int) std::llround (evs[e].beat * spbL) < b1)
+                {
+                    const int at = juce::jmax (pos, (int) std::llround (evs[e].beat * spbL));
+                    if (at > pos) le.process (out, pos, at - pos, held, lbpm, pos / spbL, kn);
+                    pos = at;
+                    held[evs[e].pad] = evs[e].value;
+                    ++e;
+                }
+                if (b1 > pos) le.process (out, pos, b1 - pos, held, lbpm, pos / spbL, kn);
+            }
+            return out;
+        };
+        auto maxDiff = [&] (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b, int ch, int s0, int s1, int lag = 0)
+        {
+            float d = 0.0f;
+            for (int i = s0; i < s1; ++i) d = juce::jmax (d, std::abs (a.getSample (ch, i) - b.getSample (ch, i - lag)));
+            return d;
+        };
+        auto rmsOfB = [&] (const juce::AudioBuffer<float>& a, int ch, int s0, int s1)
+        {
+            double acc = 0.0;
+            for (int i = s0; i < s1; ++i) acc += (double) a.getSample (ch, i) * a.getSample (ch, i);
+            return std::sqrt (acc / juce::jmax (1, s1 - s0));
+        };
+        auto at = [&] (double beat) { return (int) std::llround (beat * spbL); };
+        int liveFails = 0;
+        auto expect = [&] (bool ok, const juce::String& what) { std::cout << "  live: " << (ok ? "ok    " : "FAIL  ") << what << "\n"; if (! ok) ++liveFails; };
+
+        {   // idle: untouched, bit for bit
+            auto out = run (in, {});
+            expect (maxDiff (out, in, 0, 0, total) == 0.0f && maxDiff (out, in, 1, 0, total) == 0.0f, "no pad held = exact pass-through");
+        }
+        {   // stutter pressed mid-1/8: plays on, then repeats that 1/8 from its grid line
+            auto out = run (in, { { 1.3, LiveEngine::stutter, 1.0f }, { 4.3, LiveEngine::stutter, 0.0f } });
+            const int L = at (0.5), slice = at (1.0), fade = (int) (0.003 * sr);
+            float worst = 0.0f;
+            for (int i = at (1.6); i < at (4.2); ++i)
+            {
+                const int ph = (i - slice) % L;
+                if (ph < fade || ph > L - fade) continue;   // the tiny fades at the loop points
+                worst = juce::jmax (worst, std::abs (out.getSample (0, i) - in.getSample (0, slice + ph)));
+            }
+            expect (worst < 2.0e-3f, "stutter repeats the 1/8 it was pressed in, on the grid (max error " + juce::String (worst, 5) + ")");
+            expect (maxDiff (out, in, 0, at (1.3) - 4, at (1.5) - fade) < 1.0e-3f, "the stutter plays on seamlessly until the grid line");
+            expect (maxDiff (out, in, 0, at (4.3) + (int) (0.05 * sr), at (6.0)) < 1.0e-3f, "back to the track after letting go");
+            expect (maxDiff (out, in, 0, at (8.0), total) == 0.0f, "then exact pass-through again");
+        }
+        {   // roll: gets faster every beat
+            auto out = run (in, { { 2.0, LiveEngine::roll, 1.0f }, { 6.0, LiveEngine::roll, 0.0f } });
+            bool finite = true;
+            for (int i = 0; i < total; ++i) finite &= std::isfinite (out.getSample (0, i));
+            // in the 4th beat held the slice is 1/128 note... the 1/64 cap: period = spb / 16
+            const int L = juce::jmax (32, at (0.25) >> 3), s0 = at (5.2);
+            float worst = 0.0f;
+            const int fade = juce::jmin (L / 4, (int) (0.0015 * sr) + 1);
+            for (int i = s0; i < s0 + 4 * L; ++i)
+            {
+                const int ph = (i - at (2.0)) % L;
+                if (ph < fade + 2 || ph > L - fade - 2) continue;
+                worst = juce::jmax (worst, std::abs (out.getSample (0, i) - out.getSample (0, i - L)));
+            }
+            expect (finite && worst < 2.0e-3f, "roll speeds up to 1/64 repeats (period error " + juce::String (worst, 5) + ")");
+        }
+        {   // tape stop
+            auto out = run (in, { { 2.0, LiveEngine::tapeStop, 1.0f }, { 4.0, LiveEngine::tapeStop, 0.0f } });
+            expect (rmsOfB (out, 0, at (3.1), at (3.9)) < 1.0e-3, "tape stop slows to silence within a beat");
+            expect (rmsOfB (out, 0, at (2.2), at (2.5)) > 0.05, "...playing (slower) on the way down");
+            expect (maxDiff (out, in, 0, at (4.0) + (int) (0.06 * sr), at (6.0)) < 1.0e-3f, "the track comes back when you let go");
+        }
+        {   // cut
+            auto out = run (in, { { 2.0, LiveEngine::cut, 1.0f }, { 3.0, LiveEngine::cut, 0.0f } });
+            expect (rmsOfB (out, 0, at (2.0) + (int) (0.03 * sr), at (3.0)) < 1.0e-4, "cut is silent while held");
+            expect (maxDiff (out, in, 0, at (3.0) + (int) (0.04 * sr), at (5.0)) < 1.0e-3f, "and comes straight back");
+        }
+        {   // echo out: the thrown 1/8 comes back a dotted 1/8 later, left first, then right
+            auto out = run (in, { { 2.0, LiveEngine::echo, 1.0f }, { 4.0, LiveEngine::echo, 0.0f } });
+            const int D = at (0.75);
+            double num = 0, da = 0, db = 0;
+            for (int i = at (2.8); i < at (3.2); ++i)
+            {
+                const double a = out.getSample (0, i), b = 0.5 * (in.getSample (0, i - D) + in.getSample (1, i - D));
+                num += a * b; da += a * a; db += b * b;
+            }
+            const double corr = num / std::sqrt (da * db + 1.0e-20);
+            expect (corr > 0.98, "first echo on the left, a dotted 1/8 later (correlation " + juce::String (corr, 3) + ")");
+            expect (rmsOfB (out, 1, at (2.8), at (3.2)) < 0.02 * rmsOfB (out, 0, at (2.8), at (3.2)), "...and not on the right yet (ping-pong)");
+            expect (rmsOfB (out, 1, at (3.55), at (3.95)) > 0.01, "second echo on the right");
+            expect (rmsOfB (out, 0, at (3.3), at (3.45)) < 0.2 * rmsOfB (in, 0, at (3.3), at (3.45)), "the track drops out under the echoes");
+        }
+        {   // wash: rings on after letting go, then the plug-in goes back to a clean pass-through
+            auto out = run (in, { { 2.0, LiveEngine::wash, 1.0f }, { 6.0, LiveEngine::wash, 0.0f } });
+            juce::AudioBuffer<float> diff (2, total);
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < total; ++i) diff.setSample (ch, i, out.getSample (ch, i) - in.getSample (ch, i));
+            const double tail = rmsOfB (diff, 0, at (6.4), at (7.0));
+            expect (tail > 0.005, "the reverb rings out after you let go (" + juce::String (tail, 4) + ")");
+            const double grown = rmsOfB (diff, 0, at (5.5), at (6.0)), early = rmsOfB (diff, 0, at (2.05), at (2.3));
+            expect (grown > early * 2.0, "the wash swells while held");
+        }
+        {   // filter sweep on noise: the top end goes
+            auto out = run (noiseIn, { { 1.0, LiveEngine::filter, 1.0f }, { 9.0, LiveEngine::filter, 0.0f } });
+            auto hfRms = [&] (const juce::AudioBuffer<float>& a, int s0, int s1)
+            {
+                double acc = 0;
+                for (int i = s0 + 1; i < s1; ++i) { const double d = a.getSample (0, i) - a.getSample (0, i - 1); acc += d * d; }
+                return std::sqrt (acc / (s1 - s0));
+            };
+            const double before = hfRms (out, at (0.2), at (0.9)), after = hfRms (out, at (8.5), at (9.0));
+            expect (after < before * 0.1, "filter sweeps the top end away over 2 bars (" + juce::String (after / before, 3) + "x)");
+            expect (maxDiff (out, noiseIn, 0, at (9.0) + (int) (0.4 * sr), at (12.0)) < 1.0e-3f, "and opens back up when you let go");
+        }
+        {   // riser on the tone: noise rises and the lows thin out
+            auto out = run (in, { { 1.0, LiveEngine::riser, 1.0f }, { 9.0, LiveEngine::riser, 0.0f } });
+            juce::AudioBuffer<float> diff (1, total);
+            for (int i = 0; i < total; ++i) diff.setSample (0, i, out.getSample (0, i) - in.getSample (0, i));
+            const double e1 = rmsOfB (diff, 0, at (1.5), at (2.5)), e2 = rmsOfB (diff, 0, at (8.0), at (9.0));
+            expect (e2 > e1 * 2.0 && e2 > 0.05, "riser builds over the hold (" + juce::String (e1, 3) + " -> " + juce::String (e2, 3) + ")");
+        }
+        auto knobsWith = [] (int k, float v)
+        {
+            std::vector<float> kn;
+            for (int i = 0; i < LiveEngine::numKnobs; ++i) kn.push_back (LiveEngine::knobDefault (i));
+            kn[(size_t) k] = v;
+            return kn;
+        };
+        auto backAfter = [&] (const juce::AudioBuffer<float>& out, const juce::AudioBuffer<float>& src, double releaseBeat, const juce::String& what)
+        {
+            expect (maxDiff (out, src, 0, at (releaseBeat) + (int) (0.15 * sr), at (releaseBeat + 1.5)) < 1.0e-3f, what + ": the track comes back when you let go");
+        };
+        {   // STUTTER knob at 1/4: the repeat is a whole beat
+            auto out = run (in, { { 2.0, LiveEngine::stutter, 1.0f }, { 5.0, LiveEngine::stutter, 0.0f } }, 2, knobsWith (LiveEngine::stutterRate, 0.0f));
+            const int L = at (1.0), fade = (int) (0.003 * sr);
+            float worst = 0.0f;
+            for (int i = at (3.1); i < at (4.9); ++i)
+            {
+                const int ph = (i - at (2.0)) % L;
+                if (ph < fade || ph > L - fade) continue;
+                worst = juce::jmax (worst, std::abs (out.getSample (0, i) - in.getSample (0, at (2.0) + ph)));
+            }
+            expect (worst < 2.0e-3f, "the STUTTER knob at 1/4 repeats a whole beat (max error " + juce::String (worst, 5) + ")");
+        }
+        {   // reverse: backwards from the moment you pressed
+            auto out = run (in, { { 2.0, LiveEngine::reverse, 1.0f }, { 3.5, LiveEngine::reverse, 0.0f } });
+            float worst = 0.0f;
+            for (int i = at (2.2); i < at (3.4); ++i)
+                worst = juce::jmax (worst, std::abs (out.getSample (0, i) - in.getSample (0, 2 * at (2.0) - i - 1)));
+            expect (worst < 1.0e-3f, "reverse plays the track backwards from where you pressed (max error " + juce::String (worst, 5) + ")");
+            backAfter (out, in, 3.5, "reverse");
+        }
+        {   // backspin: spins back, stops, then silence until you let go
+            auto out = run (in, { { 2.0, LiveEngine::backspin, 1.0f }, { 5.0, LiveEngine::backspin, 0.0f } });
+            expect (rmsOfB (out, 0, at (2.05), at (2.4)) > 0.03, "backspin: the spin is heard");
+            expect (rmsOfB (out, 0, at (4.0), at (4.9)) < 1.0e-3, "backspin: then it's stopped (silent) until you let go");
+            backAfter (out, in, 5.0, "backspin");
+        }
+        {   // bitcrush: changes the sound, keeps the level
+            auto out = run (in, { { 2.0, LiveEngine::crush, 1.0f }, { 4.0, LiveEngine::crush, 0.0f } });
+            juce::AudioBuffer<float> d (1, total);
+            for (int i = 0; i < total; ++i) d.setSample (0, i, out.getSample (0, i) - in.getSample (0, i));
+            const double lv = 20.0 * std::log10 (rmsOfB (out, 0, at (2.2), at (3.9)) / rmsOfB (in, 0, at (2.2), at (3.9)));
+            expect (rmsOfB (d, 0, at (2.2), at (3.9)) > 0.01 && std::abs (lv) < 3.0, "bitcrush changes the sound at the same level (" + juce::String (lv, 1) + " dB)");
+            backAfter (out, in, 4.0, "bitcrush");
+        }
+        {   // pitch down: a steady tone an octave down after the dive
+            juce::AudioBuffer<float> tone (2, total);
+            for (int i = 0; i < total; ++i)
+            {
+                const float v = 0.3f * (float) std::sin (juce::MathConstants<double>::twoPi * 440.0 * i / sr);
+                tone.setSample (0, i, v);
+                tone.setSample (1, i, v);
+            }
+            auto out = run (tone, { { 2.0, LiveEngine::pitchDown, 1.0f }, { 5.0, LiveEngine::pitchDown, 0.0f } });
+            // the strongest frequency over a beat, by correlating with sines
+            auto strongest = [&] (const juce::AudioBuffer<float>& b, int s0, int s1)
+            {
+                double best = 0.0, bestHz = 0.0;
+                for (double hz = 150.0; hz < 600.0; hz += 2.0)
+                {
+                    double re = 0.0, im = 0.0;
+                    for (int i = s0; i < s1; ++i)
+                    {
+                        const double ph = juce::MathConstants<double>::twoPi * hz * i / sr;
+                        re += b.getSample (0, i) * std::cos (ph);
+                        im += b.getSample (0, i) * std::sin (ph);
+                    }
+                    if (re * re + im * im > best) { best = re * re + im * im; bestHz = hz; }
+                }
+                return bestHz;
+            };
+            const double hz = strongest (out, at (3.0), at (4.0));
+            expect (std::abs (hz - 220.0) < 6.0, "pitch down dives an octave (" + juce::String (hz, 0) + " Hz from 440)");
+            const double lv = 20.0 * std::log10 (rmsOfB (out, 0, at (3.0), at (4.0)) / rmsOfB (tone, 0, at (3.0), at (4.0)));
+            expect (std::abs (lv) < 2.0, "...at the same level (" + juce::String (lv, 1) + " dB)");
+            backAfter (out, tone, 5.0, "pitch down");
+        }
+        {   // gate: on and off in 1/16 notes
+            auto out = run (in, { { 2.0, LiveEngine::gate, 1.0f }, { 4.0, LiveEngine::gate, 0.0f } });
+            double onAcc = 0.0, offAcc = 0.0;
+            for (int i = at (2.5); i < at (3.5); ++i)
+            {
+                double ph = (i / spbL) / 0.25;
+                ph -= std::floor (ph);
+                const double v = (double) out.getSample (0, i) * out.getSample (0, i);
+                if (ph > 0.1 && ph < 0.5) onAcc += v;
+                if (ph > 0.7 && ph < 0.95) offAcc += v;
+            }
+            expect (offAcc < 0.01 * onAcc, "gate cuts in time, 1/16 notes (off/on " + juce::String (offAcc / (onAcc + 1.0e-12), 4) + ")");
+            backAfter (out, in, 4.0, "gate");
+        }
+        {   // flanger: on noise, the sound changes, the level stays
+            auto out = run (noiseIn, { { 2.0, LiveEngine::flanger, 1.0f }, { 6.0, LiveEngine::flanger, 0.0f } });
+            const double lv = 20.0 * std::log10 (rmsOfB (out, 0, at (2.5), at (5.9)) / rmsOfB (noiseIn, 0, at (2.5), at (5.9)));
+            expect (std::abs (lv) < 4.0 && maxDiff (out, noiseIn, 0, at (2.5), at (5.9)) > 0.05, "flanger (level " + juce::String (lv, 1) + " dB)");
+            expect (maxDiff (out, noiseIn, 0, at (6.0) + (int) (0.2 * sr), at (7.5)) < 1.0e-3f, "flanger: the track comes back when you let go");
+        }
+        {   // freeze: the held moment, steady, at about the same level
+            juce::AudioBuffer<float> tone (2, total);
+            for (int i = 0; i < total; ++i)
+            {
+                const double beat = i / spbL;
+                const float v = (float) (0.3 * std::sin (juce::MathConstants<double>::twoPi * (beat < 2.0 ? 330.0 : 523.0) * i / sr));
+                tone.setSample (0, i, v);
+                tone.setSample (1, i, v);
+            }
+            auto out = run (tone, { { 2.0, LiveEngine::freeze, 1.0f }, { 5.0, LiveEngine::freeze, 0.0f } });
+            const double a = rmsOfB (out, 0, at (2.5), at (3.5)), b = rmsOfB (out, 0, at (3.8), at (4.8));
+            const double lv = 20.0 * std::log10 (a / 0.212);
+            expect (std::abs (lv) < 4.0 && std::abs (20.0 * std::log10 (b / a)) < 1.5, "freeze holds the moment steadily (" + juce::String (lv, 1) + " dB)");
+            // it's the old note (330 Hz) that's held, not the new one (523 Hz)
+            double r330 = 0, i330 = 0, r523 = 0, i523 = 0;
+            for (int i = at (3.0); i < at (4.0); ++i)
+            {
+                const double t = i / sr, v = out.getSample (0, i);
+                r330 += v * std::cos (juce::MathConstants<double>::twoPi * 330.0 * t); i330 += v * std::sin (juce::MathConstants<double>::twoPi * 330.0 * t);
+                r523 += v * std::cos (juce::MathConstants<double>::twoPi * 523.0 * t); i523 += v * std::sin (juce::MathConstants<double>::twoPi * 523.0 * t);
+            }
+            expect (r330 * r330 + i330 * i330 > 100.0 * (r523 * r523 + i523 * i523), "freeze holds what was playing when you pressed");
+            backAfter (out, tone, 5.0, "freeze");
+        }
+        {   // radio: no lows, same loudness
+            auto out = run (noiseIn, { { 2.0, LiveEngine::radio, 1.0f }, { 5.0, LiveEngine::radio, 0.0f } });
+            auto lowRms = [&] (const juce::AudioBuffer<float>& b, int s0, int s1)
+            {
+                juce::AudioBuffer<float> c (1, s1 - s0);
+                c.copyFrom (0, 0, b, 0, s0, s1 - s0);
+                juce::IIRFilter f1, f2;
+                f1.setCoefficients (juce::IIRCoefficients::makeLowPass (sr, 120.0));
+                f2.setCoefficients (juce::IIRCoefficients::makeLowPass (sr, 120.0));
+                f1.processSamples (c.getWritePointer (0), s1 - s0);
+                f2.processSamples (c.getWritePointer (0), s1 - s0);
+                return rmsOfB (c, 0, (s1 - s0) / 4, s1 - s0);
+            };
+            const double cut = 20.0 * std::log10 (lowRms (out, at (3.0), at (4.5)) / lowRms (noiseIn, at (3.0), at (4.5)));
+            const double lv = 20.0 * std::log10 (rmsOfB (out, 0, at (3.0), at (4.5)) / rmsOfB (noiseIn, 0, at (3.0), at (4.5)));
+            expect (cut < -20.0 && std::abs (lv) < 3.0, "radio takes the lows away (" + juce::String (cut, 1) + " dB) at about the same level (" + juce::String (lv, 1) + " dB)");
+            backAfter (out, noiseIn, 5.0, "radio");
+        }
+        {   // mono buffers work too
+            auto out = run (in, { { 2.0, LiveEngine::stutter, 1.0f }, { 3.0, LiveEngine::stutter, 0.0f } }, 1);
+            bool finite = true;
+            for (int i = 0; i < total; ++i) finite &= std::isfinite (out.getSample (0, i));
+            expect (finite, "mono");
+        }
+        {   // fuzz: random presses of every pad at two tempos - always finite, never wild
+            for (double fb : { 70.0, 175.0 })
+            {
+                juce::Random fr (fb == 70.0 ? 1 : 2);
+                LiveEngine le;
+                le.prepare (sr, 1024);
+                const int N = (int) (sr * 30.0);
+                juce::AudioBuffer<float> io (2, 1024);
+                float held[LiveEngine::numPads] {};
+                double ppqF = 0.0;
+                float peak = 0.0f;
+                bool finite = true;
+                for (int done = 0; done < N; )
+                {
+                    const int len = 1 + fr.nextInt (1024);
+                    for (int i = 0; i < len; ++i)
+                    {
+                        const float v = 0.3f * (float) std::sin (0.031 * (done + i)) + 0.05f * (fr.nextFloat() - 0.5f);
+                        io.setSample (0, i, v);
+                        io.setSample (1, i, -v);
+                    }
+                    if (fr.nextFloat() < 0.15f) { const int p = fr.nextInt (LiveEngine::numPads); held[p] = held[p] > 0 ? 0.0f : 0.2f + 0.8f * fr.nextFloat(); }
+                    le.process (io, 0, len, held, fb, ppqF);
+                    for (int ch = 0; ch < 2; ++ch)
+                        for (int i = 0; i < len; ++i) { const float v = io.getSample (ch, i); finite &= std::isfinite (v); peak = juce::jmax (peak, std::abs (v)); }
+                    ppqF += len * fb / (60.0 * sr);
+                    done += len;
+                }
+                expect (finite && peak < 3.0f, "30 s of random pad hammering at " + juce::String (fb, 0) + " bpm stays sane (peak " + juce::String (peak, 2) + ")");
+            }
+            // every pad at once for 4 bars, then all released: back to exact pass-through
+            std::vector<Ev> evs;
+            for (int p = 0; p < LiveEngine::numPads; ++p) { evs.push_back ({ 2.0 + 0.1 * p, p, 1.0f }); evs.push_back ({ 6.0, p, 0.0f }); }
+            juce::AudioBuffer<float> longIn (2, (int) (spbL * 40));
+            for (int i = 0; i < longIn.getNumSamples(); ++i) { longIn.setSample (0, i, in.getSample (0, i % total)); longIn.setSample (1, i, in.getSample (1, i % total)); }
+            auto out = run (longIn, evs);
+            bool finite = true;
+            for (int i = 0; i < out.getNumSamples(); ++i) finite &= std::isfinite (out.getSample (0, i)) && std::abs (out.getSample (0, i)) < 3.0f;
+            expect (finite, "all sixteen pads held at once");
+            expect (maxDiff (out, longIn, 0, (int) (spbL * 30), out.getNumSamples()) == 0.0f, "after letting go of everything, exact pass-through again");
+        }
+        if (liveFails > 0) std::cout << "FAIL: live pads (" << liveFails << ")\n";
+        return liveFails;
+}
+
 int main (int argc, char** argv)
 {
     const juce::File outDir = argc > 1 && juce::String (argv[1]) != "-" ? juce::File (argv[1]) : juce::File();
@@ -279,6 +706,78 @@ int main (int argc, char** argv)
     int failures = 0;
     if (std::getenv ("KM_SONGSAVANT_ONLY") != nullptr)   // (just these: quick)
         return songSavantTests() == 0 ? 0 : 1;
+
+    failures += vocalIsolationTest (sr, outDir);
+    if (std::getenv ("KM_LIVE_ONLY") != nullptr)   // (just the live pads: quick)
+        return livePadTests (sr) == 0 ? 0 : 1;
+    if (std::getenv ("KM_PROFX_ONLY") != nullptr)   // (the vocal finder and the pro fx moves on a song with a vocal: quick)
+    {
+        juce::AudioBuffer<float> vocal, band;
+        auto song = std::make_shared<ClipData>();
+        song->audio = makeVocalSong (sr, bpm, 8, vocal, band);
+        song->sampleRate = sr;
+        DropModel vm;
+        vm.music = song;
+        vm.bpm = bpm;
+        vm.zoneStart = 16.0;
+        vm.zoneEnd = 28.0;
+        vm.keyMode = 9 + 12;   // A minor
+        for (int t = (int) MoveType::VocalThrow; t < numMoveTypes; ++t)
+            for (int mode = 0; mode < modeNames ((MoveType) t).size(); ++mode)
+            {
+                DropModel m = vm;
+                Move mv = defaultMove ((MoveType) t);
+                mv.mode = mode;
+                m.moves = { mv };
+                const auto t0 = juce::Time::getMillisecondCounterHiRes();
+                auto r = renderDrop (m, nullptr, 1);
+                const auto y = full (*r);
+                const int z0 = (int) r->zoneStart, z1 = (int) r->zoneEnd;
+                const float tp = juce::Decibels::gainToDecibels (y.getMagnitude (z0, y.getNumSamples() - z0));
+                std::cout << "  " << mv.stackLabel().paddedRight (' ', 36) << juce::String (juce::Time::getMillisecondCounterHiRes() - t0, 0).paddedLeft (' ', 6) << " ms"
+                          << "  build " << juce::String (rmsDb (y, z0, z1 - z0), 1) << " dB (was " << juce::String (rmsDb (song->audio, z0, z1 - z0), 1) << ")"
+                          << "  peak " << juce::String (tp, 1) << " dB  length " << juce::String ((double) r->length / sr, 2) << " s\n";
+                writeWav (outDir, "profx - " + mv.stackLabel(), y, sr);
+                if (std::getenv ("KM_PROFX_FX") != nullptr)
+                {
+                    // the added layer's level per beat, from 4 beats before the drop
+                    const double spbS = sr * 60.0 / bpm;
+                    std::cout << "     fx per beat (from -4):";
+                    for (int b = -4; b < 12; ++b)
+                    {
+                        double acc = 0.0; int cnt = 0;
+                        for (juce::int64 p = z1 + (juce::int64) (b * spbS); p < z1 + (juce::int64) ((b + 1) * spbS) && p < r->length; ++p, ++cnt)
+                            acc += std::pow (r->sampleAt (RenderResult::Layer::fx, 0, p), 2.0);
+                        std::cout << " " << juce::String (10.0 * std::log10 (acc / juce::jmax (1, cnt) + 1.0e-12), 0);
+                    }
+                    std::cout << "\n     vocal per beat (from -4):";
+                    for (int b = -4; b < 0; ++b)
+                    {
+                        double acc = 0.0; int cnt = 0;
+                        for (int p = z1 + (int) (b * spbS); p < z1 + (int) ((b + 1) * spbS); ++p, ++cnt) acc += std::pow (vocal.getSample (0, p), 2.0f);
+                        std::cout << " " << juce::String (10.0 * std::log10 (acc / juce::jmax (1, cnt) + 1.0e-12), 0);
+                    }
+                    std::cout << "\n";
+                }
+            }
+        // the new live pads on the same song: held for 2 beats from beat 8
+        for (int pad = LiveEngine::reverse; pad < LiveEngine::numPads; ++pad)
+        {
+            LiveEngine le;
+            le.prepare (sr, 512);
+            auto io = song->audio;
+            const double spbS = sr * 60.0 / bpm;
+            float held[LiveEngine::numPads] {};
+            for (int b0 = 0; b0 < io.getNumSamples(); b0 += 256)
+            {
+                const int len = juce::jmin (256, io.getNumSamples() - b0);
+                held[pad] = (b0 >= (int) (8 * spbS) && b0 < (int) (10 * spbS)) ? 1.0f : 0.0f;
+                le.process (io, b0, len, held, bpm, b0 / spbS);
+            }
+            writeWav (outDir, juce::String ("pad - ") + LiveEngine::padName (pad), io, sr);
+        }
+        return failures == 0 ? 0 : 1;
+    }
 
     auto clip = std::make_shared<ClipData>();
     clip->audio = makeBeat (sr, bpm, 8);
@@ -1965,203 +2464,7 @@ int main (int argc, char** argv)
         std::cout << "labels: " << moveLengthText (imp, true) << " / " << imp.stackLabel() << "\n";
     }
 
-    // ---- LIVE PADS (real-time engine)
-    {
-        const double lbpm = 120.0, spbL = 60.0 * sr / lbpm;
-        const int total = (int) (spbL * 24);   // 6 bars
-        juce::AudioBuffer<float> in (2, total);
-        juce::Random lr (3);
-        for (int i = 0; i < total; ++i)
-        {
-            const double t = i / sr;
-            const float v = 0.3f * (float) std::sin (juce::MathConstants<double>::twoPi * (200.0 + 40.0 * t) * t);
-            in.setSample (0, i, v);
-            in.setSample (1, i, v * 0.8f + 0.05f * (lr.nextFloat() - 0.5f));
-        }
-        juce::AudioBuffer<float> noiseIn (2, total);
-        for (int i = 0; i < total; ++i) { noiseIn.setSample (0, i, 0.2f * (lr.nextFloat() * 2 - 1)); noiseIn.setSample (1, i, 0.2f * (lr.nextFloat() * 2 - 1)); }
-
-        struct Ev { double beat; int pad; float value; };
-        auto run = [&] (const juce::AudioBuffer<float>& src, std::vector<Ev> evs, int channels = 2)
-        {
-            LiveEngine le;
-            le.prepare (sr, 512);
-            juce::AudioBuffer<float> out (channels, src.getNumSamples());
-            for (int ch = 0; ch < channels; ++ch) out.copyFrom (ch, 0, src, ch, 0, src.getNumSamples());
-            float held[LiveEngine::numPads] {};
-            std::sort (evs.begin(), evs.end(), [] (const Ev& a, const Ev& b) { return a.beat < b.beat; });
-            size_t e = 0;
-            for (int b0 = 0; b0 < out.getNumSamples(); b0 += 512)
-            {
-                const int b1 = juce::jmin (out.getNumSamples(), b0 + 512);
-                int pos = b0;
-                while (e < evs.size() && (int) std::llround (evs[e].beat * spbL) < b1)
-                {
-                    const int at = juce::jmax (pos, (int) std::llround (evs[e].beat * spbL));
-                    if (at > pos) le.process (out, pos, at - pos, held, lbpm, pos / spbL);
-                    pos = at;
-                    held[evs[e].pad] = evs[e].value;
-                    ++e;
-                }
-                if (b1 > pos) le.process (out, pos, b1 - pos, held, lbpm, pos / spbL);
-            }
-            return out;
-        };
-        auto maxDiff = [&] (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b, int ch, int s0, int s1, int lag = 0)
-        {
-            float d = 0.0f;
-            for (int i = s0; i < s1; ++i) d = juce::jmax (d, std::abs (a.getSample (ch, i) - b.getSample (ch, i - lag)));
-            return d;
-        };
-        auto rmsOfB = [&] (const juce::AudioBuffer<float>& a, int ch, int s0, int s1)
-        {
-            double acc = 0.0;
-            for (int i = s0; i < s1; ++i) acc += (double) a.getSample (ch, i) * a.getSample (ch, i);
-            return std::sqrt (acc / juce::jmax (1, s1 - s0));
-        };
-        auto at = [&] (double beat) { return (int) std::llround (beat * spbL); };
-        int liveFails = 0;
-        auto expect = [&] (bool ok, const juce::String& what) { std::cout << "  live: " << (ok ? "ok    " : "FAIL  ") << what << "\n"; if (! ok) ++liveFails; };
-
-        {   // idle: untouched, bit for bit
-            auto out = run (in, {});
-            expect (maxDiff (out, in, 0, 0, total) == 0.0f && maxDiff (out, in, 1, 0, total) == 0.0f, "no pad held = exact pass-through");
-        }
-        {   // stutter pressed mid-1/8: plays on, then repeats that 1/8 from its grid line
-            auto out = run (in, { { 1.3, LiveEngine::stutter, 1.0f }, { 4.3, LiveEngine::stutter, 0.0f } });
-            const int L = at (0.5), slice = at (1.0), fade = (int) (0.003 * sr);
-            float worst = 0.0f;
-            for (int i = at (1.6); i < at (4.2); ++i)
-            {
-                const int ph = (i - slice) % L;
-                if (ph < fade || ph > L - fade) continue;   // the tiny fades at the loop points
-                worst = juce::jmax (worst, std::abs (out.getSample (0, i) - in.getSample (0, slice + ph)));
-            }
-            expect (worst < 2.0e-3f, "stutter repeats the 1/8 it was pressed in, on the grid (max error " + juce::String (worst, 5) + ")");
-            expect (maxDiff (out, in, 0, at (1.3) - 4, at (1.5) - fade) < 1.0e-3f, "the stutter plays on seamlessly until the grid line");
-            expect (maxDiff (out, in, 0, at (4.3) + (int) (0.05 * sr), at (6.0)) < 1.0e-3f, "back to the track after letting go");
-            expect (maxDiff (out, in, 0, at (8.0), total) == 0.0f, "then exact pass-through again");
-        }
-        {   // roll: gets faster every beat
-            auto out = run (in, { { 2.0, LiveEngine::roll, 1.0f }, { 6.0, LiveEngine::roll, 0.0f } });
-            bool finite = true;
-            for (int i = 0; i < total; ++i) finite &= std::isfinite (out.getSample (0, i));
-            // in the 4th beat held the slice is 1/128 note... the 1/64 cap: period = spb / 16
-            const int L = juce::jmax (32, at (0.25) >> 3), s0 = at (5.2);
-            float worst = 0.0f;
-            const int fade = juce::jmin (L / 4, (int) (0.0015 * sr) + 1);
-            for (int i = s0; i < s0 + 4 * L; ++i)
-            {
-                const int ph = (i - at (2.0)) % L;
-                if (ph < fade + 2 || ph > L - fade - 2) continue;
-                worst = juce::jmax (worst, std::abs (out.getSample (0, i) - out.getSample (0, i - L)));
-            }
-            expect (finite && worst < 2.0e-3f, "roll speeds up to 1/64 repeats (period error " + juce::String (worst, 5) + ")");
-        }
-        {   // tape stop
-            auto out = run (in, { { 2.0, LiveEngine::tapeStop, 1.0f }, { 4.0, LiveEngine::tapeStop, 0.0f } });
-            expect (rmsOfB (out, 0, at (3.1), at (3.9)) < 1.0e-3, "tape stop slows to silence within a beat");
-            expect (rmsOfB (out, 0, at (2.2), at (2.5)) > 0.05, "...playing (slower) on the way down");
-            expect (maxDiff (out, in, 0, at (4.0) + (int) (0.06 * sr), at (6.0)) < 1.0e-3f, "the track comes back when you let go");
-        }
-        {   // cut
-            auto out = run (in, { { 2.0, LiveEngine::cut, 1.0f }, { 3.0, LiveEngine::cut, 0.0f } });
-            expect (rmsOfB (out, 0, at (2.0) + (int) (0.03 * sr), at (3.0)) < 1.0e-4, "cut is silent while held");
-            expect (maxDiff (out, in, 0, at (3.0) + (int) (0.04 * sr), at (5.0)) < 1.0e-3f, "and comes straight back");
-        }
-        {   // echo out: the thrown 1/8 comes back a dotted 1/8 later, left first, then right
-            auto out = run (in, { { 2.0, LiveEngine::echo, 1.0f }, { 4.0, LiveEngine::echo, 0.0f } });
-            const int D = at (0.75);
-            double num = 0, da = 0, db = 0;
-            for (int i = at (2.8); i < at (3.2); ++i)
-            {
-                const double a = out.getSample (0, i), b = 0.5 * (in.getSample (0, i - D) + in.getSample (1, i - D));
-                num += a * b; da += a * a; db += b * b;
-            }
-            const double corr = num / std::sqrt (da * db + 1.0e-20);
-            expect (corr > 0.98, "first echo on the left, a dotted 1/8 later (correlation " + juce::String (corr, 3) + ")");
-            expect (rmsOfB (out, 1, at (2.8), at (3.2)) < 0.02 * rmsOfB (out, 0, at (2.8), at (3.2)), "...and not on the right yet (ping-pong)");
-            expect (rmsOfB (out, 1, at (3.55), at (3.95)) > 0.01, "second echo on the right");
-            expect (rmsOfB (out, 0, at (3.3), at (3.45)) < 0.2 * rmsOfB (in, 0, at (3.3), at (3.45)), "the track drops out under the echoes");
-        }
-        {   // wash: rings on after letting go, then the plug-in goes back to a clean pass-through
-            auto out = run (in, { { 2.0, LiveEngine::wash, 1.0f }, { 6.0, LiveEngine::wash, 0.0f } });
-            juce::AudioBuffer<float> diff (2, total);
-            for (int ch = 0; ch < 2; ++ch)
-                for (int i = 0; i < total; ++i) diff.setSample (ch, i, out.getSample (ch, i) - in.getSample (ch, i));
-            const double tail = rmsOfB (diff, 0, at (6.4), at (7.0));
-            expect (tail > 0.005, "the reverb rings out after you let go (" + juce::String (tail, 4) + ")");
-            const double grown = rmsOfB (diff, 0, at (5.5), at (6.0)), early = rmsOfB (diff, 0, at (2.05), at (2.3));
-            expect (grown > early * 2.0, "the wash swells while held");
-        }
-        {   // filter sweep on noise: the top end goes
-            auto out = run (noiseIn, { { 1.0, LiveEngine::filter, 1.0f }, { 9.0, LiveEngine::filter, 0.0f } });
-            auto hfRms = [&] (const juce::AudioBuffer<float>& a, int s0, int s1)
-            {
-                double acc = 0;
-                for (int i = s0 + 1; i < s1; ++i) { const double d = a.getSample (0, i) - a.getSample (0, i - 1); acc += d * d; }
-                return std::sqrt (acc / (s1 - s0));
-            };
-            const double before = hfRms (out, at (0.2), at (0.9)), after = hfRms (out, at (8.5), at (9.0));
-            expect (after < before * 0.1, "filter sweeps the top end away over 2 bars (" + juce::String (after / before, 3) + "x)");
-            expect (maxDiff (out, noiseIn, 0, at (9.0) + (int) (0.4 * sr), at (12.0)) < 1.0e-3f, "and opens back up when you let go");
-        }
-        {   // riser on the tone: noise rises and the lows thin out
-            auto out = run (in, { { 1.0, LiveEngine::riser, 1.0f }, { 9.0, LiveEngine::riser, 0.0f } });
-            juce::AudioBuffer<float> diff (1, total);
-            for (int i = 0; i < total; ++i) diff.setSample (0, i, out.getSample (0, i) - in.getSample (0, i));
-            const double e1 = rmsOfB (diff, 0, at (1.5), at (2.5)), e2 = rmsOfB (diff, 0, at (8.0), at (9.0));
-            expect (e2 > e1 * 2.0 && e2 > 0.05, "riser builds over the hold (" + juce::String (e1, 3) + " -> " + juce::String (e2, 3) + ")");
-        }
-        {   // mono buffers work too
-            auto out = run (in, { { 2.0, LiveEngine::stutter, 1.0f }, { 3.0, LiveEngine::stutter, 0.0f } }, 1);
-            bool finite = true;
-            for (int i = 0; i < total; ++i) finite &= std::isfinite (out.getSample (0, i));
-            expect (finite, "mono");
-        }
-        {   // fuzz: random presses of every pad at two tempos - always finite, never wild
-            for (double fb : { 70.0, 175.0 })
-            {
-                juce::Random fr (fb == 70.0 ? 1 : 2);
-                LiveEngine le;
-                le.prepare (sr, 1024);
-                const int N = (int) (sr * 30.0);
-                juce::AudioBuffer<float> io (2, 1024);
-                float held[LiveEngine::numPads] {};
-                double ppqF = 0.0;
-                float peak = 0.0f;
-                bool finite = true;
-                for (int done = 0; done < N; )
-                {
-                    const int len = 1 + fr.nextInt (1024);
-                    for (int i = 0; i < len; ++i)
-                    {
-                        const float v = 0.3f * (float) std::sin (0.031 * (done + i)) + 0.05f * (fr.nextFloat() - 0.5f);
-                        io.setSample (0, i, v);
-                        io.setSample (1, i, -v);
-                    }
-                    if (fr.nextFloat() < 0.15f) { const int p = fr.nextInt (LiveEngine::numPads); held[p] = held[p] > 0 ? 0.0f : 0.2f + 0.8f * fr.nextFloat(); }
-                    le.process (io, 0, len, held, fb, ppqF);
-                    for (int ch = 0; ch < 2; ++ch)
-                        for (int i = 0; i < len; ++i) { const float v = io.getSample (ch, i); finite &= std::isfinite (v); peak = juce::jmax (peak, std::abs (v)); }
-                    ppqF += len * fb / (60.0 * sr);
-                    done += len;
-                }
-                expect (finite && peak < 3.0f, "30 s of random pad hammering at " + juce::String (fb, 0) + " bpm stays sane (peak " + juce::String (peak, 2) + ")");
-            }
-            // every pad at once for 4 bars, then all released: back to exact pass-through
-            std::vector<Ev> evs;
-            for (int p = 0; p < LiveEngine::numPads; ++p) { evs.push_back ({ 2.0 + 0.1 * p, p, 1.0f }); evs.push_back ({ 6.0, p, 0.0f }); }
-            juce::AudioBuffer<float> longIn (2, (int) (spbL * 40));
-            for (int i = 0; i < longIn.getNumSamples(); ++i) { longIn.setSample (0, i, in.getSample (0, i % total)); longIn.setSample (1, i, in.getSample (1, i % total)); }
-            auto out = run (longIn, evs);
-            bool finite = true;
-            for (int i = 0; i < out.getNumSamples(); ++i) finite &= std::isfinite (out.getSample (0, i)) && std::abs (out.getSample (0, i)) < 3.0f;
-            expect (finite, "all eight pads held at once");
-            expect (maxDiff (out, longIn, 0, (int) (spbL * 30), out.getNumSamples()) == 0.0f, "after letting go of everything, exact pass-through again");
-        }
-        if (liveFails > 0) { std::cout << "FAIL: live pads (" << liveFails << ")\n"; failures += liveFails; }
-    }
+    failures += livePadTests (sr);
 
     // ---- state round trip of moves
     {
