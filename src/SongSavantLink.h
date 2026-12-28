@@ -125,6 +125,25 @@ namespace km::songsavant
 
         ga::Sync& sync()                    { return cloud; }
 
+        // ---- the CLOUD panel
+        /** SYNC NOW: sends and fetches in the background (lastSynced / lastError say how it went). */
+        void syncNow()                      { startIfOn(); }
+        /** The drops in the cloud (and the ones going up): how many songs, how many transitions in all. */
+        struct Count { int songs = 0, transitions = 0; };
+        Count count() const;
+        std::vector<ga::Item> computers() const { return cloud.items ("device"); }
+        /** Turning it on here (a new code) or joining with the home computer's code. Blocking: call them off the
+            message thread, then refresh() on it. They return what went wrong, in plain words ("" when it worked). */
+        static juce::String turnOn (ga::Role, juce::String& codeOut);
+        static juce::String join (const juce::String& typedCode, ga::Role);
+        /** Off on this computer (the cloud keeps everything; the other apps here are off too). */
+        void turnOff();
+        /** Home computer or laptop (the other computers see it). */
+        void setRole (ga::Role);
+        /** Drops saved on both computers before they caught up: the owner keeps one. */
+        std::vector<ga::Sync::Clash> clashes() const { return cloud.clashes(); }
+        void keep (const ga::Item& mine, bool keepMine);
+
     private:
         ga::Sync cloud { ga::apps::koolaidMan, { ga::apps::koolaidMan } };
         bool started = false;

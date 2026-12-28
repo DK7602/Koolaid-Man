@@ -28,7 +28,7 @@ What the plan asks of Koolaid Man (Part 2):
 - [x] 1. The module in the build: a copy of `grabber_cloud` in `ThirdParty/grabber_cloud` (from grabber-audio-cloud
         `client/grabber_cloud`), linked into the plug-in and the test programs; curl on Linux (CMake + build.yml); the
         tests use a made-up shared folder (`GRABBER_AUDIO_TEST_FOLDER`) so they never touch the real one
-- [ ] 2. "Only what you have": `ga::markInstalled ("km", ...)` when the plug-in or the app starts
+- [x] 2. "Only what you have": `ga::markInstalled ("km", ...)` when the plug-in or the app starts
 - [x] 3. `src/SongSavantLink.*` (no UI): reading `For Koolaid Man` (the list of songs, `map.json`), the sections and the
         transitions it offers, the drum hits, anchors (making them, placing them on a newer map), the `km.drops` text
         (write and read, own samples by the drive rule), the cloud copy (`ga::Sync ("km", ...)`, only when it's on)
@@ -42,6 +42,13 @@ What the plan asks of Koolaid Man (Part 2):
         transition at every section change, the right way; the hits used; anchors survive an added verse; `km.drops`
         round trip; own samples by drive; nothing sent while the cloud is off
 - [x] 8. Release: Manual "Working away from home", CI green, the Windows installer link to the owner
+- [x] 9. The CLOUD button and panel (asked for by the owner through the Song Savant session: they couldn't see what
+        Koolaid Man's sync was doing). Copied from Song Savant 1.24.1's `Source/ui/CloudPanel.*` (46d9095): `src/CloudPanel.*`,
+        the button at the top right of the header; SYNC NOW says how it went (synced / the problem in plain words / no
+        answer after 90 s); the drops count, your other computers, SHOW MY CODE, home / laptop, TURN OFF HERE, TURN IT ON
+        and I HAVE A CODE (`ga::startCloud` / `ga::joinCloud`), keeping one of two clashing plans. Test: `testCloud` in
+        `tests/HostTest.cpp` (a closed port as the server: never the real cloud). Manual: "The cloud (the CLOUD button)"
+- [ ] 10. Release of the CLOUD panel: CI green, the Windows installer link to the owner, a note to the Song Savant session
 
 ## Notes for whoever carries on
 - Step 4 is done: Koolaid Man 1.0.105 (CI run 50540092537, green on Windows, macOS and Linux). Not tried yet on the

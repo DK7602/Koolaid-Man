@@ -83,11 +83,114 @@ public:
             check (ga::isInstalled (ga::apps::koolaidMan), "the plug-in tells the other Grabber Audio apps it's on this computer");
         }
         testSongSavant();
+        testCloud();
         if (args.size() > 1) testProcessor (juce::File::getCurrentWorkingDirectory().getChildFile (args[1]));
         madeUp.deleteRecursively();
         std::cout << (failures == 0 ? "HOST TESTS PASSED" : "HOST TEST FAILURES: " + juce::String (failures)) << std::endl;
         // nested dispatch loops can leave the Linux message loop waiting; exit directly
         std::_Exit (failures == 0 ? 0 : 1);
+    }
+
+    //==========================================================================
+    // The CLOUD button and panel: off, typing the code, on (a sync that can't reach the cloud says so in plain
+    // words), home / laptop, TURN OFF HERE. Never the real cloud: the server is a closed port on this computer.
+    void saveShot (KoolaidEditor& ed, const char* name)
+    {
+        if (auto* dir = std::getenv ("KM_SHOTS"))
+        {
+            auto shot = ed.snapshot (1.0f);
+            juce::PNGImageFormat png;
+            auto f = juce::File (dir).getChildFile (name);
+            f.deleteFile();
+            if (auto os = f.createOutputStream()) png.writeImageToStream (shot, *os);
+        }
+    }
+
+    void testCloud()
+    {
+        std::cout << "-- the CLOUD panel" << std::endl;
+        KoolaidProcessor p;
+        p.setRateAndBufferSizeDetails (48000.0, 512);
+        p.prepareToPlay (48000.0, 512);
+        std::unique_ptr<KoolaidEditor> ed (dynamic_cast<KoolaidEditor*> (p.createEditor()));
+        check (ed != nullptr, "the editor opens");
+        if (ed == nullptr) return;
+        auto& panel = ed->cloudPanelForTests();
+        auto& button = ed->cloudButtonForTests();
+
+        // off
+        check (! km::songsavant::DropsStore::cloudIsOn() && panel.statusLine() == "Off" && ! button.on, "the cloud starts off");
+        check (button.isVisible() && button.getParentComponent() != nullptr, "the CLOUD button is in the header");
+        ed->showCloud();
+        check (panel.isVisible() && button.getToggleState(), "the CLOUD button opens the panel");
+        saveShot (*ed, "cloud-off.png");
+        panel.clickForTests ("THIS IS MY LAPTOP: I HAVE A CODE");
+        saveShot (*ed, "cloud-code.png");
+        panel.clickForTests ("JOIN");      // nothing typed
+        check (panel.messageText().contains ("20 letters and numbers"), "JOIN with no code says what the code looks like");
+        panel.clickForTests ("BACK");
+        panel.close();
+        check (! panel.isVisible() && ! button.getToggleState(), "CLOSE");
+
+        // on (as if Song Savant had turned it on here: one code for every app on the computer)
+        auto s = ga::loadSettings();
+        s.serverUrl = "http://127.0.0.1:9";
+        s.code = "ABCD2345EFGH6789JKLM";
+        s.role = ga::Role::home;
+        s.deviceName = "Home PC";
+        ga::saveSettings (s);
+        check (km::songsavant::DropsStore::cloudIsOn(), "the cloud is on with a code");
+        auto& store = p.dropsStore();
+        juce::DynamicObject::Ptr laptop = new juce::DynamicObject();
+        laptop->setProperty ("name", "Laptop");
+        laptop->setProperty ("role", "away");
+        store.sync().save ("device", "made-up-laptop", "Laptop", juce::JSON::toString (juce::var (laptop.get())), {}, true);
+        ed->showCloud();
+        auto lines = panel.infoLines();
+        check (lines.size() == 5 && lines[0] == "This computer: Home PC, your home computer", "this computer and home or laptop: " + lines[0]);
+        check (lines[2].startsWith ("Drops: 4 transitions in the cloud, for 1 song"), "the drops line: " + lines[2]);
+        check (lines[4].startsWith ("Your other computers: Laptop (laptop)"), "your other computers: " + lines[4]);
+        for (auto& l : lines) check (! l.contains (s.code) && ! l.contains (ga::showCode (s.code)), "the code isn't in the lines unless asked");
+
+        // SYNC NOW, and the cloud can't be reached: it says so, in plain words
+        panel.waitBeforeSayingItFailedMs = 0;
+        panel.clickForTests ("SYNC NOW");
+        check (panel.messageText() == "Syncing...", "SYNC NOW says it's syncing");
+        for (int i = 0; i < 300 && store.sync().lastError().isEmpty(); ++i) pump (50);
+        check (store.sync().lastError() == "offline", "a closed port is 'offline' (" + store.sync().lastError() + ")");
+        pump (50);
+        panel.tickForTests();
+        check (panel.messageText().startsWith ("Couldn't sync: Couldn't reach the cloud"), "a failed SYNC NOW says why: " + panel.messageText());
+        check (panel.statusLine().startsWith ("No internet right now"), "the status line says there's no internet: " + panel.statusLine());
+        check (! CloudPanel::needsYou (store), "no internet isn't something to fix (no red dot)");
+        panel.showCodeForTests (true);
+        saveShot (*ed, "cloud-on.png");
+        panel.showCodeForTests (false);
+
+        // what each problem says
+        check (CloudPanel::problemText ("unknown-code").contains ("SHOW MY CODE on both"), "unknown-code");
+        check (CloudPanel::problemText ("bad-code").contains ("isn't a whole code"), "bad-code");
+        check (CloudPanel::problemText ("cloud-full").contains ("full"), "cloud-full");
+        check (CloudPanel::problemText ("busy").contains ("tries again"), "busy");
+        check (CloudPanel::problemText ("The cloud refused it (413)") == "The cloud refused it (413)", "refused");
+        check (CloudPanel::problemText ("teapot").contains ("(teapot)"), "anything else shows its code");
+
+        // home / laptop
+        panel.clickForTests ("MAKE THIS MY LAPTOP");
+        check (ga::loadSettings().role == ga::Role::away && panel.infoLines()[0].contains ("your laptop"), "MAKE THIS MY LAPTOP");
+        panel.clickForTests ("MAKE THIS MY HOME COMPUTER");
+        check (ga::loadSettings().role == ga::Role::home, "MAKE THIS MY HOME COMPUTER");
+
+        // TURN OFF HERE: asks once more, then off for every app here (the drops stay)
+        panel.clickForTests ("TURN OFF HERE");
+        check (km::songsavant::DropsStore::cloudIsOn(), "TURN OFF HERE asks first");
+        panel.clickForTests ("YES, TURN IT OFF");
+        check (! km::songsavant::DropsStore::cloudIsOn() && ga::loadSettings().code.isEmpty(), "TURN OFF HERE turns it off");
+        check (store.count().songs == 1, "the drops stay on this computer");
+        ed->refreshForSnapshot();
+        pump (100);
+        panel.close();
+        ed.reset();
     }
 
     //==========================================================================

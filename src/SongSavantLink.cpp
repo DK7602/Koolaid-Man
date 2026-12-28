@@ -525,4 +525,64 @@ namespace km::songsavant
     {
         startIfOn();
     }
+
+    DropsStore::Count DropsStore::count() const
+    {
+        Count c;
+        for (auto& item : cloud.items (dropsKind))
+        {
+            if (item.deleted) continue;
+            if (auto d = fromText (item.data); d.has_value() && ! d->transitions.empty())
+            {
+                ++c.songs;
+                c.transitions += (int) d->transitions.size();
+            }
+        }
+        return c;
+    }
+
+    namespace
+    {
+        juce::String plainError (const ga::Connection::Reply& r)
+        {
+            if (r.ok) return {};
+            if (r.offline()) return "Couldn't reach the cloud. Check the internet connection and try again.";
+            if (r.error == "unknown-code" || r.error == "bad-code")
+                return "That code isn't right. Check it on your home computer (CLOUD > SHOW MY CODE in any of your apps).";
+            return "The cloud said: " + r.error;
+        }
+    }
+
+    juce::String DropsStore::turnOn (ga::Role role, juce::String& codeOut)
+    {
+        return plainError (ga::startCloud (role, codeOut));
+    }
+
+    juce::String DropsStore::join (const juce::String& typedCode, ga::Role role)
+    {
+        return plainError (ga::joinCloud (typedCode, role));
+    }
+
+    void DropsStore::turnOff()
+    {
+        ga::leaveCloud();               // (first: a sync on its way stops at its next step)
+        cloud.stopBackground();
+        started = false;
+    }
+
+    void DropsStore::setRole (ga::Role role)
+    {
+        auto s = ga::loadSettings();
+        if (s.role == role) return;
+        s.role = role;
+        ga::saveSettings (s);
+        cloud.describeThisComputer();
+        startIfOn();
+    }
+
+    void DropsStore::keep (const ga::Item& mine, bool keepMine)
+    {
+        cloud.resolve (mine.kind, mine.id, keepMine ? ga::Sync::Keep::mine : ga::Sync::Keep::theirs);
+        startIfOn();
+    }
 }

@@ -108,6 +108,7 @@ target_sources(KoolaidMan PRIVATE
     src/MoveStackView.cpp
     src/EffectCards.cpp
     src/ManualView.cpp
+    src/CloudPanel.cpp
     src/GridEditor.cpp
     src/TransitionView.cpp)
 
@@ -159,6 +160,7 @@ if(KOOLAID_BUILD_TESTS)
         src/MoveStackView.cpp
         src/EffectCards.cpp
         src/ManualView.cpp
+        src/CloudPanel.cpp
         src/GridEditor.cpp
         src/TransitionView.cpp)
 

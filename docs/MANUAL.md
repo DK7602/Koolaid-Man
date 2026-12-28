@@ -410,9 +410,28 @@ Make a song in **Song Savant** on your laptop, build its drops and transitions i
 
 **Saving your project keeps the plan** for that song: which transitions, where, their moves, their timeline and settings. Never the audio. Each transition is tied to **its section change** (for example "the second VERSE > CHORUS"), not just a bar number. **SONG SAVANT > Save my drops now** does it straight away.
 
-## The cloud
+## The cloud (the CLOUD button)
 
-If you turned on the **Grabber Audio Cloud** (in Song Savant: it's one code for all your Grabber Audio apps), your plans go to the cloud and come down on your other computer. With the cloud off, they stay on this computer. Nothing about the cloud happens until you turn it on.
+With the **Grabber Audio Cloud** on, your plans go to the cloud and come down on your other computer. With it off, they stay on this computer. Nothing about the cloud happens until you turn it on. It's **one code for all your Grabber Audio apps** on a computer: turned on (or the code typed) in Song Savant, it's on in Koolaid Man too.
+
+The **CLOUD** button is at the top right of Koolaid Man, under the window buttons. Its cloud is **yellow** when the cloud is off and **blue** when it's on. A **red dot** means something needs you (read the panel). Click it to open the CLOUD panel:
+
+- **When it's off:**
+  - **THIS IS MY HOME COMPUTER: TURN IT ON** turns it on and shows your code.
+  - **THIS IS MY LAPTOP: I HAVE A CODE** lets you type the code your home computer shows, then **JOIN**.
+- **When it's on**, the panel shows:
+  - **This computer**: its name, and whether it's your home computer or your laptop.
+  - **How the syncing is going**: "Up to date (synced 2 minutes ago)", changes waiting to go up, no internet, or a real problem in plain words.
+  - **Drops**: how many transitions are in the cloud, and for how many songs.
+  - **What goes up**: the transitions you make for Song Savant songs, each time you save your project.
+  - **Your other computers**: their names, home or laptop, and when they were last seen.
+- **SYNC NOW** sends and fetches straight away. A few seconds later it says **Synced just now**, or why it couldn't. For example: no internet, or "the cloud doesn't know this computer's code". If that one shows, compare **SHOW MY CODE** on both computers; if they differ, **TURN OFF HERE** and join again with the home computer's code.
+- **SHOW MY CODE** shows your code. Keep it to yourself: it works like a password.
+- **MAKE THIS MY LAPTOP / MAKE THIS MY HOME COMPUTER** switches what this computer is.
+- **TURN OFF HERE** (click twice) stops syncing on this computer, in all your apps here. The cloud and this computer both keep everything.
+- If the drops for a song were changed on **both computers** before they caught up, the panel asks which ones to keep.
+
+The **SONG SAVANT** menu shows whether the cloud is on too: click that line to open the CLOUD panel.
 
 ## Load my Song Savant drops (at home)
 

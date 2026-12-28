@@ -183,6 +183,16 @@ KoolaidEditor::KoolaidEditor (KoolaidProcessor& p) : AudioProcessorEditor (p), p
     manualHotspot.onClick = [this] { openManual(); };
     root.addChildComponent (manual);
     root.addChildComponent (gridEditor);
+
+    //------------------------------------------------------------------ the cloud (working away from home)
+    root.addAndMakeVisible (cloudBtn);
+    cloudBtn.setTooltip ("CLOUD: your drops on your laptop and at home - see how the syncing is going, SYNC NOW, your code");
+    cloudBtn.onClick = [this] { showCloud(); };
+    cloudPanel.setBounds (0, 0, designW, designH);
+    cloudPanel.onClose = [this] { cloudBtn.setToggleState (false, juce::dontSendNotification); updateCloudButton(); };
+    cloudPanel.onChanged = [this] { updateCloudButton(); };
+    root.addChildComponent (cloudPanel);
+    updateCloudButton();
     stack.onEditCurve = [this] (int uid) { editCurve (uid); };
     stack.onEditPattern = [this] (int uid) { editPattern (uid); };
     stack.onLoadSample = [this] (int uid) { chooseMoveSample (uid); };
@@ -595,9 +605,27 @@ juce::Image KoolaidEditor::snapshot (float scale)
 }
 
 //==============================================================================
+void KoolaidEditor::showCloud()
+{
+    bubble.setVisible (false);
+    cloudBtn.setToggleState (true, juce::dontSendNotification);
+    cloudPanel.show();
+    updateCloudButton();
+}
+
+void KoolaidEditor::updateCloudButton()
+{
+    cloudBtn.setState (km::songsavant::DropsStore::cloudIsOn(), CloudPanel::needsYou (proc.dropsStore()));
+}
+
 void KoolaidEditor::timerCallback()
 {
     waveform.tick();
+    if (--cloudCheckCountdown <= 0)
+    {
+        cloudCheckCountdown = 60;      // every 2 seconds (it reads a small file)
+        updateCloudButton();
+    }
 
     if (transitionView.isVisible())
         transitionView.tick();   // (the playhead, and following it while zoomed in)
@@ -1399,8 +1427,8 @@ void KoolaidEditor::showSongSavantMenu (juce::PopupMenu::Options options)
     if (linked.active())
         menu.addItem (2, "Save my drops for \"" + linked.name + "\" now (saving the project does it too)", proc.hasMusic());
     menu.addSeparator();
-    menu.addItem (-4, sv::DropsStore::cloudIsOn() ? "The cloud is on: your drops go to your other computer too"
-                                                  : "The cloud is off: your drops stay on this computer (turn it on in Song Savant)", false);
+    menu.addItem (4, sv::DropsStore::cloudIsOn() ? "CLOUD: on, your drops go to your other computer too (see how it's going...)"
+                                                 : "CLOUD: off, your drops stay on this computer (turn it on...)");
     menu.addItem (3, "How it works...");
     const juce::Component::SafePointer<KoolaidEditor> safe (this);
     menu.showMenuAsync (options, [this, safe, songs, drops] (int r)
@@ -1443,8 +1471,12 @@ void KoolaidEditor::showSongSavantMenu (juce::PopupMenu::Options options)
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Song Savant",
                 km::songsavant::DropsStore::cloudIsOn() ? "Saved. Your drops are on their way to the cloud: on your other computer, pick "
                                                           "SONG SAVANT > Load my Song Savant drops."
-                                                        : "Saved on this computer. Turn the cloud on (in Song Savant) to have them on your other computer too.",
+                                                        : "Saved on this computer. Turn the cloud on (the CLOUD button at the top) to have them on your other computer too.",
                 "OK", this);
+        }
+        else if (r == 4)
+        {
+            showCloud();
         }
         else if (r == 3)
         {
@@ -1453,7 +1485,7 @@ void KoolaidEditor::showSongSavantMenu (juce::PopupMenu::Options options)
                 "tempo and its sections, with a transition at every section change, already the right way (into a chorus, hook or "
                 "drop: UP; out of one: DOWN). The drum moves land on Song Savant's own hits.\n\n"
                 "Build your drops as usual. Saving your project keeps their plan (which moves, where, how they're set), tied to each "
-                "section change, never the audio. With the cloud on (turn it on in Song Savant), it goes to your other computer.\n\n"
+                "section change, never the audio. With the cloud on (the CLOUD button at the top), it goes to your other computer.\n\n"
                 "AT HOME: put your Song Savant parts in Cubase at bar 1 (same tempo), Koolaid Man on the master before your mastering "
                 "plug-ins, and pick LOAD MY SONG SAVANT DROPS. FOLLOW MY MIX goes on: play the song once to hear your real sounds, "
                 "then once more. If you added a verse at home, the transitions after it move with their section changes.",

@@ -8,6 +8,7 @@
 #include "ManualView.h"
 #include "GridEditor.h"
 #include "TransitionView.h"
+#include "CloudPanel.h"
 
 class KoolaidEditor : public juce::AudioProcessorEditor,
                       public juce::FileDragAndDropTarget,
@@ -39,6 +40,10 @@ public:
             if (km::moveHasPattern (m.type)) { m.patternOn = true; m.pattern = 0x4949u; proc.modelChanged (true); refreshAll(); editPattern (m.uid); return; }
     }
     void showTab (int t) { setTab (t); }
+    /** The CLOUD panel (the cloud button in the header). */
+    void showCloud();
+    CloudPanel& cloudPanelForTests() { return cloudPanel; }
+    CloudButton& cloudButtonForTests() { return cloudBtn; }
     void showCurveEditorForSnapshot()
     {
         for (auto& m : proc.getModel().moves) if (km::moveHasRamp (m)) { editCurve (m.uid); return; }
@@ -173,6 +178,9 @@ private:
     Btn syncBtn { { 1140, 268, 66, 30 } };
     Box timeSigBox { { 1270, 268, 87, 30 }, { 1274, 272, 58, 23 }, 21.0f };
     Btn gearBtn { { 1386, 266, 36, 34 } };
+    CloudButton cloudBtn { { 1250, 42, 176, 50 } };
+    void updateCloudButton();
+    int cloudCheckCountdown = 0;
 
     // waveform panel
     Btn tab1 { { 30, 322, 186, 27 } }, tab2 { { 222, 322, 219, 27 } }, tab3 { { 451, 322, 135, 27 } };
@@ -214,6 +222,7 @@ private:
     Btn manualHotspot { { 22, 262, 106, 46 }, 8.0f };
     Btn mascotBtn { { 96, 10, 336, 238 }, 30.0f };
     ManualView manual;
+    CloudPanel cloudPanel { proc.dropsStore() };
     GridEditor gridEditor;
     void editCurve (int uid);
     void editPattern (int uid);
