@@ -48,7 +48,8 @@ What the plan asks of Koolaid Man (Part 2):
         answer after 90 s); the drops count, your other computers, SHOW MY CODE, home / laptop, TURN OFF HERE, TURN IT ON
         and I HAVE A CODE (`ga::startCloud` / `ga::joinCloud`), keeping one of two clashing plans. Test: `testCloud` in
         `tests/HostTest.cpp` (a closed port as the server: never the real cloud). Manual: "The cloud (the CLOUD button)"
-- [ ] 10. Release of the CLOUD panel: CI green, the Windows installer link to the owner, a note to the Song Savant session
+- [x] 10. Release of the CLOUD panel: 1.0.108 (CI run 52233865121, green on Windows, macOS and Linux), the Windows
+        installer link to the owner, a note to the Song Savant session
 
 ## Notes for whoever carries on
 - Step 4 is done: Koolaid Man 1.0.105 (CI run 50540092537, green on Windows, macOS and Linux). Not tried yet on the
