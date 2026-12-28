@@ -617,7 +617,23 @@ static int livePadTests (double sr)
             auto out = run (tone, { { 2.0, LiveEngine::freeze, 1.0f }, { 5.0, LiveEngine::freeze, 0.0f } });
             const double a = rmsOfB (out, 0, at (2.5), at (3.5)), b = rmsOfB (out, 0, at (3.8), at (4.8));
             const double lv = 20.0 * std::log10 (a / 0.212);
-            expect (std::abs (lv) < 4.0 && std::abs (20.0 * std::log10 (b / a)) < 1.5, "freeze holds the moment steadily (" + juce::String (lv, 1) + " dB)");
+            const double wob = std::abs (20.0 * std::log10 (b / a));
+            expect (std::abs (lv) < 1.5 && wob < 0.5, "freeze holds the moment steadily (" + juce::String (lv, 1) + " dB, wobble " + juce::String (wob, 2) + " dB)");
+            {   // a held note runs straight on into the freeze: no dip as it takes over
+                juce::AudioBuffer<float> held (2, total);
+                for (int i = 0; i < total; ++i)
+                {
+                    const float v = (float) (0.3 * std::sin (juce::MathConstants<double>::twoPi * 330.0 * i / sr));
+                    held.setSample (0, i, v);
+                    held.setSample (1, i, v);
+                }
+                auto o = run (held, { { 2.0, LiveEngine::freeze, 1.0f }, { 5.0, LiveEngine::freeze, 0.0f } });
+                double worst = 0.0;
+                const int w = (int) (0.01 * sr);
+                for (int s0 = at (2.0) - w; s0 < at (2.0) + (int) (0.2 * sr); s0 += w / 2)
+                    worst = juce::jmax (worst, std::abs (20.0 * std::log10 (rmsOfB (o, 0, s0, s0 + w) / 0.2121)));
+                expect (worst < 1.0, "freeze takes over a held note with no dip (worst " + juce::String (worst, 2) + " dB)");
+            }
             // it's the old note (330 Hz) that's held, not the new one (523 Hz)
             double r330 = 0, i330 = 0, r523 = 0, i523 = 0;
             for (int i = at (3.0); i < at (4.0); ++i)

@@ -2914,55 +2914,116 @@ namespace
         Stft st (sr, 170.0, 8);   // a long window: smooth and full, no flutter
         const int N = st.N, H = st.hop, B = st.bins;
         // the captured moment: the end of the audio just before the freeze (3 frames, averaged)
-        std::vector<float> mag[2];
-        std::vector<std::complex<float>> spec ((size_t) B);
-        double capRms = 0.0;
+        const int capEnd = juce::jmax (N, s0);
+        std::vector<float> mag[2], refPow ((size_t) B, 0.0f);
+        std::vector<std::complex<float>> spec ((size_t) B), last[2], prev[2], off[2];
+        for (int ch = 0; ch < 2; ++ch)
         {
-            const int capEnd = juce::jmax (N, s0);
+            mag[ch].assign ((size_t) B, 0.0f);
+            last[ch].assign ((size_t) B, {});
+            prev[ch].assign ((size_t) B, {});
+        }
+        for (int k3 = 0; k3 < 3; ++k3)
+        {
+            std::complex<float> both[2];
+            std::vector<std::complex<float>> frame[2] = { std::vector<std::complex<float>> ((size_t) B), std::vector<std::complex<float>> ((size_t) B) };
             for (int ch = 0; ch < 2; ++ch)
             {
-                mag[ch].assign ((size_t) B, 0.0f);
-                const float* x = main.getReadPointer (juce::jmin (ch, nc - 1));
-                for (int k3 = 0; k3 < 3; ++k3)
-                {
-                    st.analyse (x, n, capEnd - N - k3 * H, spec.data());
-                    for (int k = 0; k < B; ++k) mag[ch][(size_t) k] += std::norm (spec[(size_t) k]) / 3.0f;
-                }
-                for (auto& v : mag[ch]) v = std::sqrt (v);
-                double acc = 0.0;
-                const int from = juce::jmax (0, capEnd - N);
-                for (int i = from; i < capEnd && i < n; ++i) acc += (double) x[i] * x[i];
-                capRms += acc / juce::jmax (1, capEnd - from) * 0.5;
+                st.analyse (main.getReadPointer (juce::jmin (ch, nc - 1)), n, capEnd - N - k3 * H, frame[ch].data());
+                for (int k = 0; k < B; ++k) mag[ch][(size_t) k] += std::norm (frame[ch][(size_t) k]) / 3.0f;
+                if (k3 == 0) last[ch] = frame[ch];
+                if (k3 == 1) prev[ch] = frame[ch];
             }
-            capRms = std::sqrt (capRms);
-            // no sub drone (the drop's kick hits harder after it), no DC: out below 60 Hz, full from 120 Hz
+            for (int k = 0; k < B; ++k)
+            {
+                both[0] = frame[0][(size_t) k] + frame[1][(size_t) k];
+                refPow[(size_t) k] += std::norm (both[0]) / 3.0f;
+            }
+        }
+        // no sub drone (the drop's kick hits harder after it), no DC: out below 60 Hz, full from 120 Hz
+        double pFull = 0.0, pKept = 0.0;
+        {
             const double binHz = sr / N;
             for (int ch = 0; ch < 2; ++ch)
                 for (int k = 0; k < B; ++k)
-                    mag[ch][(size_t) k] *= (float) juce::jlimit (0.0, 1.0, (k * binHz - 60.0) / 60.0);
+                {
+                    pFull += mag[ch][(size_t) k];
+                    mag[ch][(size_t) k] = std::sqrt (mag[ch][(size_t) k]) * (float) juce::jlimit (0.0, 1.0, (k * binHz - 60.0) / 60.0);
+                    pKept += (double) mag[ch][(size_t) k] * mag[ch][(size_t) k];
+                }
         }
-        if (capRms < 1.0e-6) return;
-        // resynthesis with fresh random phases every frame (the classic smooth freeze)
+        if (pKept < 1.0e-10) return;
+        // the bass it leaves out is made up for a little (up to 3 dB), so it isn't a hole in the track
+        const float makeup = (float) juce::jlimit (1.0, std::sqrt (2.0), std::sqrt (pFull / pKept));
+
+        // the notes in it: peaks standing 10 dB clear of what's around them. They ring on steadily,
+        // their phases carried on from the moment itself (a phase-locked phase vocoder), the bins of
+        // each note's main lobe locked to it. Everything else (noise, air, reverb) gets fresh random
+        // phases every frame: the classic smooth freeze. Each side keeps its phase against the
+        // two together, so the stereo picture stays as it was.
+        std::vector<double> ph2 ((size_t) B), adv ((size_t) B, 0.0), prefix ((size_t) B + 1, 0.0);
+        std::vector<float> rel ((size_t) B, 0.0f);
+        std::vector<int> lock ((size_t) B, -1);
+        for (int ch = 0; ch < 2; ++ch) off[ch].assign ((size_t) B, { 1.0f, 0.0f });
+        for (int k = 0; k < B; ++k)
+        {
+            const auto r2 = last[0][(size_t) k] + last[1][(size_t) k];
+            ph2[(size_t) k] = std::arg (r2);
+            for (int ch = 0; ch < 2; ++ch)
+                off[ch][(size_t) k] = std::polar (1.0f, std::arg (last[ch][(size_t) k]) - (float) ph2[(size_t) k]);
+            prefix[(size_t) k + 1] = prefix[(size_t) k] + refPow[(size_t) k];
+        }
+        {
+            auto sum = [&] (int a, int b) { a = juce::jlimit (0, B, a); b = juce::jlimit (0, B, b); return b > a ? prefix[(size_t) b] - prefix[(size_t) a] : 0.0; };
+            const double binHz = sr / N;
+            for (int p = juce::jmax (3, (int) std::ceil (80.0 / binHz)); p < B - 4; ++p)
+            {
+                const float v = refPow[(size_t) p];
+                if (! (v > refPow[(size_t) p - 1] && v >= refPow[(size_t) p + 1]) || v < 1.0e-12f) continue;
+                if (v < 10.0 * (sum (p - 12, p - 2) + sum (p + 3, p + 13)) / 20.0) continue;
+                const double expected = twoPi * p * H / N;
+                const double ph1 = std::arg (prev[0][(size_t) p] + prev[1][(size_t) p]);
+                adv[(size_t) p] = expected + std::remainder (ph2[(size_t) p] - ph1 - expected, twoPi);
+                lock[(size_t) p] = p;
+                for (int dir = -1; dir <= 1; dir += 2)
+                    for (int d = 1; d <= 3; ++d)
+                    {
+                        const int b = p + dir * d;
+                        if (b < 1 || b >= B - 1 || lock[(size_t) b] >= 0 || refPow[(size_t) b] >= refPow[(size_t) (b - dir)]) break;
+                        lock[(size_t) b] = p;
+                        rel[(size_t) b] = (float) (ph2[(size_t) b] - ph2[(size_t) p]);
+                    }
+            }
+        }
+        // overlap-add of Hann frames at N/8 adds up to 3 for a note whose phase carries on, and to
+        // sqrt (3 x 0.375) in level for random phases: both come out at the original level
+        const float sumW2 = 0.375f * (float) N / (float) H;
+        const float noteGain = 1.0f / sumW2, washGain = 1.0f / std::sqrt (sumW2 * 0.375f);
         Buffer fr (2, L);
         fr.clear();
         juce::Random rng ((juce::int64) m.seed + 101);
         const int F = (L + N) / H + 1;
+        std::vector<std::complex<float>> out[2] = { std::vector<std::complex<float>> ((size_t) B), std::vector<std::complex<float>> ((size_t) B) };
         for (int f = 0; f < F; ++f)
+        {
+            // this frame starts at s0 + f*H - N; the last captured one started at capEnd - N
+            const double dt = (double) (s0 - capEnd) + (double) f * H;
+            for (int k = 0; k < B; ++k)
+            {
+                const int p = lock[(size_t) k];
+                const double ph = p >= 0 ? ph2[(size_t) p] + adv[(size_t) p] / H * dt + rel[(size_t) k]
+                                         : (double) rng.nextFloat() * twoPi;
+                const auto e = std::polar (p >= 0 ? noteGain : washGain, (float) std::remainder (ph, twoPi));
+                for (int ch = 0; ch < 2; ++ch)
+                    out[ch][(size_t) k] = e * off[ch][(size_t) k] * mag[ch][(size_t) k];
+            }
             for (int ch = 0; ch < 2; ++ch)
             {
-                for (int k = 0; k < B; ++k)
-                {
-                    const float ph = rng.nextFloat() * juce::MathConstants<float>::twoPi;
-                    spec[(size_t) k] = std::polar (mag[ch][(size_t) k], ph);
-                }
-                spec[0] = { 0.0f, 0.0f };
-                spec[(size_t) (B - 1)] = { 0.0f, 0.0f };
-                st.synthesise (spec.data(), fr.getWritePointer (ch), L, f * H - N, 1.0f);
+                out[ch][0] = { 0.0f, 0.0f };
+                out[ch][(size_t) (B - 1)] = { 0.0f, 0.0f };
+                st.synthesise (out[ch].data(), fr.getWritePointer (ch), L, f * H - N, makeup);
             }
-        // the frozen sound at the level of the moment it came from
-        const float frRms = rmsOf (fr, L / 4, L / 2);
-        if (frRms < 1.0e-9f) return;
-        fr.applyGain ((float) capRms / frRms);
+        }
         // shape: hold, swell into the seam, or fade away; in over 30 ms
         const float mix = juce::jlimit (0.0f, 1.0f, m.knob);
         const int xf = juce::jmin (L / 4, (int) (0.03 * sr));

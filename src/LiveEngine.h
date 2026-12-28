@@ -142,14 +142,24 @@ private:
     int flSize = 0, flW = 0;
     float flEnv = 0.0f, flHp[2] {}, flLast[2] {};
 
-    // freeze: the captured moment's spectrum, played on with fresh random phases every frame
-    // (a spectral freeze: smooth and steady, no rhythm or flutter left in it)
+    // freeze: the moment you pressed, held. A phase-locked spectral freeze: the notes in it keep
+    // ringing steadily (their phases carried on from frame to frame, as a phase vocoder does), and
+    // the rest (noise, air, reverb) plays on with fresh random phases, smooth and with no rhythm
+    // left in it. The analysis is spread over the first ~20 ms after the press, so pressing never
+    // costs the audio thread a dropout.
     std::unique_ptr<juce::dsp::FFT> fzFft;
-    int fzN = 0, fzHop = 0, fzBins = 0, fzPos = 0, fzToHop = 0;
-    std::vector<float> fzMag[2], fzOla[2], fzWin, fzWork;
-    float fzEnv = 0.0f, fzGain = 0.0f;
-    double fzFramePow = 0.0;
-    void freezeCapture();
+    int fzN = 0, fzHop = 0, fzBins = 0, fzPos = 0, fzToHop = 0, fzUnit = 0;
+    std::vector<float> fzCap[2], fzMag[2], fzOla[2], fzWork[2], fzOffC[2], fzOffS[2];
+    std::vector<float> fzWin, fzRefPow, fzRefPh1, fzRefPh2, fzRel;
+    std::vector<double> fzAdv, fzRun, fzPrefix;
+    std::vector<int> fzLock;               // per bin: the note (its peak bin) it rings with, or -1 (random)
+    int fzStage = -1, fzSince = 0, fzReadyAt = 0;
+    bool fzReady = false;
+    float fzEnv = 0.0f, fzMakeup = 1.0f;
+    static constexpr int fzPreroll = 4;    // frames overlapping at any moment (hop = N / 4)
+    int freezeStageAt (int stage) const { return 2 * fzUnit * stage; }   // (each stage is two FFTs)
+    void freezeStage (int stage);
+    void freezeAnalyse();
     void freezeFrame();
 
     // radio

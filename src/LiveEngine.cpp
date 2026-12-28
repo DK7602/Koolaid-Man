@@ -147,12 +147,19 @@ void LiveEngine::prepare (double sampleRate, int)
     fzBins = fzN / 2 + 1;
     fzWin.resize ((size_t) fzN);
     for (int k = 0; k < fzN; ++k) fzWin[(size_t) k] = (float) (0.5 - 0.5 * std::cos (juce::MathConstants<double>::twoPi * k / fzN));
-    fzWork.assign ((size_t) (2 * fzN), 0.0f);
+    fzUnit = juce::jmax (16, fzN / 128);   // (one FFT per this many samples: the press's work, spread out)
+    fzReadyAt = 2 * fzUnit * (3 + fzPreroll);
+    for (auto* v : { &fzRefPow, &fzRefPh1, &fzRefPh2, &fzRel }) v->assign ((size_t) fzBins, 0.0f);
+    for (auto* v : { &fzAdv, &fzRun }) v->assign ((size_t) fzBins, 0.0);
+    fzPrefix.assign ((size_t) fzBins + 1, 0.0);
+    fzLock.assign ((size_t) fzBins, -1);
     for (int ch = 0; ch < 2; ++ch)
     {
         pdBuf[ch].assign ((size_t) pdSize, 0.0f);
         flBuf[ch].assign ((size_t) flSize, 0.0f);
-        fzMag[ch].assign ((size_t) fzBins, 0.0f);
+        fzCap[ch].assign ((size_t) (fzN + 2 * fzHop), 0.0f);
+        fzWork[ch].assign ((size_t) (2 * fzN), 0.0f);
+        for (auto* v : { &fzMag[ch], &fzOffC[ch], &fzOffS[ch] }) v->assign ((size_t) fzBins, 0.0f);
         fzOla[ch].assign ((size_t) fzN, 0.0f);
     }
     for (int k = 0; k < numKnobs; ++k) knob[k] = knobDefault (k);
@@ -175,6 +182,7 @@ void LiveEngine::reset()
     for (int ch = 0; ch < 2; ++ch) { lp[ch].clear(); hp[ch].clear(); noiseBp[ch].clear(); tapeLp[ch] = 0.0f; }
     inPow = 0.0f;
     revEnv = spinEnv = crushEnv = pitchEnv = gateEnv = flEnv = fzEnv = radEnv = 0.0f;
+    fzStage = -1; fzReady = false;
     spinRate = 0.0;
     gateGain = 1.0f; radPow = 0.0f; radGain = 1.0f;
     crushPhase = 1.0;
@@ -263,7 +271,23 @@ void LiveEngine::press (int p, float intensity, double bpm, double ppq)
             break;
         }
         case freeze:
-            freezeCapture();
+            if (fzReady && fzEnv > 1.0e-3f)
+                break;   // pressed again while it's still ringing out: it carries on
+            // the moment you pressed: kept now, analysed over the next ~20 ms (see freezeStage)
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                auto& cap = fzCap[ch];
+                const int len = (int) cap.size();
+                for (int k = 0; k < len; ++k)
+                {
+                    const auto from = written - len + k;
+                    cap[(size_t) k] = from >= 0 ? hist[ch][(size_t) (from % histSize)] : 0.0f;
+                }
+            }
+            fzStage = 0;
+            fzSince = 0;
+            fzReady = false;
+            fzEnv = 0.0f;
             break;
         case radio:
             radGain = 2.4f;                                  // (about what a full mix needs through a small speaker)
@@ -287,74 +311,142 @@ void LiveEngine::press (int p, float intensity, double bpm, double ppq)
 }
 
 //==============================================================================
-void LiveEngine::freezeCapture()
+void LiveEngine::freezeStage (int stage)
 {
-    // the moment you pressed: the spectrum of the last three overlapping windows, averaged
-    double capPow = 0.0;
-    for (int ch = 0; ch < 2; ++ch)
+    if (stage < 3)
     {
-        auto& mag = fzMag[ch];
-        std::fill (mag.begin(), mag.end(), 0.0f);
-        for (int f = 0; f < 3; ++f)
+        // analysis: three overlapping windows of the captured moment (the last one ends at the press)
+        const int f = stage;
+        for (int ch = 0; ch < 2; ++ch)
         {
-            std::fill (fzWork.begin(), fzWork.end(), 0.0f);
+            auto& w = fzWork[ch];
+            std::fill (w.begin(), w.end(), 0.0f);
             for (int k = 0; k < fzN; ++k)
-            {
-                const auto from = written - fzN - f * fzHop + k;
-                fzWork[(size_t) k] = from >= 0 ? hist[ch][(size_t) (from % histSize)] * fzWin[(size_t) k] : 0.0f;
-            }
-            fzFft->performRealOnlyForwardTransform (fzWork.data(), true);
-            for (int b = 0; b < fzBins; ++b)
-                mag[(size_t) b] += (fzWork[(size_t) (2 * b)] * fzWork[(size_t) (2 * b)] + fzWork[(size_t) (2 * b + 1)] * fzWork[(size_t) (2 * b + 1)]) / 3.0f;
+                w[(size_t) k] = fzCap[ch][(size_t) (f * fzHop + k)] * fzWin[(size_t) k];
+            fzFft->performRealOnlyForwardTransform (w.data(), true);
         }
-        // no sub drone (the drop's kick hits harder after it), no DC: out below 60 Hz, full from 120 Hz
-        const double binHz = sr / fzN;
-        for (int b = 0; b < fzBins; ++b)
-            mag[(size_t) b] = std::sqrt (mag[(size_t) b]) * (float) juce::jlimit (0.0, 1.0, (b * binHz - 60.0) / 60.0);
-        mag[(size_t) (fzBins - 1)] = 0.0f;
-        for (int k = 0; k < fzN; ++k)
+        if (f == 0)
         {
-            const auto from = written - fzN + k;
-            const float v = from >= 0 ? hist[ch][(size_t) (from % histSize)] : 0.0f;
-            capPow += (double) v * v / (2.0 * fzN);
+            for (int ch = 0; ch < 2; ++ch) std::fill (fzMag[ch].begin(), fzMag[ch].end(), 0.0f);
+            std::fill (fzRefPow.begin(), fzRefPow.end(), 0.0f);
         }
+        const auto& L = fzWork[0];
+        const auto& R = fzWork[1];
+        for (int b = 0; b < fzBins; ++b)
+        {
+            const float lr = L[(size_t) (2 * b)], li = L[(size_t) (2 * b + 1)], rr = R[(size_t) (2 * b)], ri = R[(size_t) (2 * b + 1)];
+            fzMag[0][(size_t) b] += (lr * lr + li * li) / 3.0f;   // (power, averaged)
+            fzMag[1][(size_t) b] += (rr * rr + ri * ri) / 3.0f;
+            const float sr_ = lr + rr, si = li + ri;                // the two channels together: where the notes are
+            fzRefPow[(size_t) b] += (sr_ * sr_ + si * si) / 3.0f;
+            const float ph = std::atan2 (si, sr_);
+            if (f == 1) fzRefPh1[(size_t) b] = ph;
+            if (f == 2)
+            {
+                fzRefPh2[(size_t) b] = ph;
+                // each channel's phase against the two together: keeps the stereo picture as it was
+                const float pl = std::atan2 (li, lr) - ph, pr = std::atan2 (ri, rr) - ph;
+                fzOffC[0][(size_t) b] = std::cos (pl); fzOffS[0][(size_t) b] = std::sin (pl);
+                fzOffC[1][(size_t) b] = std::cos (pr); fzOffS[1][(size_t) b] = std::sin (pr);
+            }
+        }
+        if (f == 2)
+            freezeAnalyse();
+        return;
     }
-    // three frames ahead, so the overlap-add is already full when it starts playing
+    // the first frames, so the overlap-add is already full when it starts playing
+    if (stage > 3)
+        for (int k = 0; k < fzHop; ++k) { fzOla[0][(size_t) fzPos] = fzOla[1][(size_t) fzPos] = 0.0f; fzPos = (fzPos + 1) % fzN; }
+    freezeFrame();
+}
+
+void LiveEngine::freezeAnalyse()
+{
+    const double twoPi = juce::MathConstants<double>::twoPi, binHz = sr / fzN;
+    // no sub drone (the drop's kick hits harder after it), no DC: out below 60 Hz, full from 120 Hz
+    double pFull = 0.0, pKept = 0.0;
+    for (int ch = 0; ch < 2; ++ch)
+        for (int b = 0; b < fzBins; ++b)
+        {
+            pFull += fzMag[ch][(size_t) b];
+            fzMag[ch][(size_t) b] = std::sqrt (fzMag[ch][(size_t) b]) * (float) juce::jlimit (0.0, 1.0, (b * binHz - 60.0) / 60.0);
+            pKept += (double) fzMag[ch][(size_t) b] * fzMag[ch][(size_t) b];
+        }
+    fzMag[0][(size_t) (fzBins - 1)] = fzMag[1][(size_t) (fzBins - 1)] = 0.0f;
+    // the bass it leaves out is made up for a little (up to 3 dB), so it isn't a hole in the track
+    fzMakeup = pKept > 1.0e-12 ? (float) juce::jlimit (1.0, std::sqrt (2.0), std::sqrt (pFull / pKept)) : 1.0f;
+
+    // the notes: peaks standing well clear (10 dB) of what's around them
+    fzPrefix[0] = 0.0;
+    for (int b = 0; b < fzBins; ++b) fzPrefix[(size_t) b + 1] = fzPrefix[(size_t) b] + fzRefPow[(size_t) b];
+    auto sum = [this] (int a, int b) { a = juce::jlimit (0, fzBins, a); b = juce::jlimit (0, fzBins, b); return b > a ? fzPrefix[(size_t) b] - fzPrefix[(size_t) a] : 0.0; };
+    std::fill (fzLock.begin(), fzLock.end(), -1);
+    const double hop = fzHop;
+    // where the frames start that play first, against the last analysed one (which started N before the press)
+    const double firstAt = (double) fzReadyAt - (fzPreroll - 1) * hop + fzN;
+    const int lowest = juce::jmax (3, (int) std::ceil (80.0 / binHz));
+    for (int p = lowest; p < fzBins - 4; ++p)
+    {
+        const float v = fzRefPow[(size_t) p];
+        if (! (v > fzRefPow[(size_t) p - 1] && v >= fzRefPow[(size_t) p + 1]) || v < 1.0e-12f)
+            continue;
+        const double around = (sum (p - 12, p - 2) + sum (p + 3, p + 13)) / 20.0;
+        if (v < 10.0 * around)
+            continue;
+        // its true frequency, from how far its phase moved in one hop
+        const double expected = twoPi * p * hop / fzN;
+        const double adv = expected + std::remainder ((double) fzRefPh2[(size_t) p] - fzRefPh1[(size_t) p] - expected, twoPi);
+        fzAdv[(size_t) p] = adv;
+        fzRun[(size_t) p] = std::remainder ((double) fzRefPh2[(size_t) p] + adv / hop * firstAt, twoPi);
+        // the bins of its main lobe ring with it (their phases locked to it, as they were)
+        fzLock[(size_t) p] = p;
+        fzRel[(size_t) p] = 0.0f;
+        for (int dir = -1; dir <= 1; dir += 2)
+            for (int d = 1; d <= 3; ++d)
+            {
+                const int b = p + dir * d;
+                if (b < 1 || b >= fzBins - 1 || fzLock[(size_t) b] >= 0 || fzRefPow[(size_t) b] >= fzRefPow[(size_t) (b - dir)]) break;
+                fzLock[(size_t) b] = p;
+                fzRel[(size_t) b] = fzRefPh2[(size_t) b] - fzRefPh2[(size_t) p];
+            }
+    }
     for (auto& o : fzOla) std::fill (o.begin(), o.end(), 0.0f);
     fzPos = 0;
-    for (int f = 0; f < 3; ++f)
-    {
-        freezeFrame();
-        for (int k = 0; k < fzHop; ++k) { fzOla[0][(size_t) fzPos] = fzOla[1][(size_t) fzPos] = 0.0f; fzPos = (fzPos + 1) % fzN; }
-    }
-    freezeFrame();
-    fzToHop = fzHop;
-    // at the level of the moment it came from: a frame's power doesn't depend on its random phases
-    // (Parseval), and four of them overlapping, each under a Hann window, add up to 1.5x that
-    const double outPow = 1.5 * fzFramePow;
-    fzGain = outPow > 1.0e-14 ? (float) std::sqrt (capPow / outPow) : 0.0f;
 }
 
 void LiveEngine::freezeFrame()
 {
+    // overlap-add of Hann-windowed frames (analysis and synthesis) at N/4 adds up to 1.5 for a note
+    // whose phase carries on, and to 0.75 in level for random phases: both come out at the original level
+    constexpr float noteGain = 1.0f / 1.5f, washGain = 4.0f / 3.0f;
+    auto& L = fzWork[0];
+    auto& R = fzWork[1];
+    for (int b = 0; b < fzBins; ++b)
+    {
+        const int p = fzLock[(size_t) b];
+        const double ph = p >= 0 ? fzRun[(size_t) p] + fzRel[(size_t) b] : (double) noise.nextFloat() * juce::MathConstants<double>::twoPi;
+        const float g = p >= 0 ? noteGain : washGain;
+        const float c = (float) std::cos (ph), s = (float) std::sin (ph);
+        const float ml = fzMag[0][(size_t) b] * g, mr = fzMag[1][(size_t) b] * g;
+        const float lc = fzOffC[0][(size_t) b], ls = fzOffS[0][(size_t) b], rc = fzOffC[1][(size_t) b], rs = fzOffS[1][(size_t) b];
+        L[(size_t) (2 * b)] = ml * (c * lc - s * ls);
+        L[(size_t) (2 * b + 1)] = ml * (s * lc + c * ls);
+        R[(size_t) (2 * b)] = mr * (c * rc - s * rs);
+        R[(size_t) (2 * b + 1)] = mr * (s * rc + c * rs);
+    }
     for (int ch = 0; ch < 2; ++ch)
     {
-        const auto& mag = fzMag[ch];
-        for (int b = 0; b < fzBins; ++b)
-        {
-            const float ph = noise.nextFloat() * juce::MathConstants<float>::twoPi;
-            fzWork[(size_t) (2 * b)] = mag[(size_t) b] * std::cos (ph);
-            fzWork[(size_t) (2 * b + 1)] = mag[(size_t) b] * std::sin (ph);
-        }
-        fzWork[0] = fzWork[1] = 0.0f;
-        fzFft->performRealOnlyInverseTransform (fzWork.data());
-        double pw = 0.0;
-        for (int k = 0; k < fzN; ++k) pw += (double) fzWork[(size_t) k] * fzWork[(size_t) k];
-        fzFramePow = (ch == 0 ? 0.0 : fzFramePow) + pw / (2.0 * fzN);
+        auto& w = fzWork[ch];
+        w[0] = w[1] = 0.0f;
+        fzFft->performRealOnlyInverseTransform (w.data());
         auto& ola = fzOla[ch];
         for (int k = 0; k < fzN; ++k)
-            ola[(size_t) ((fzPos + k) % fzN)] += fzWork[(size_t) k] * fzWin[(size_t) k];
+            ola[(size_t) ((fzPos + k) % fzN)] += w[(size_t) k] * fzWin[(size_t) k];
     }
+    // the notes carry on to the next frame
+    for (int b = 0; b < fzBins; ++b)
+        if (fzLock[(size_t) b] == b)
+            fzRun[(size_t) b] = std::remainder (fzRun[(size_t) b] + fzAdv[(size_t) b], juce::MathConstants<double>::twoPi);
 }
 
 void LiveEngine::process (juce::AudioBuffer<float>& io, int start, int num, const float* held, double bpm, double ppq,
@@ -531,15 +623,25 @@ void LiveEngine::process (juce::AudioBuffer<float>& io, int start, int num, cons
 
         // ---- freeze: the moment you pressed, held (a spectral freeze)
         {
-            const float target = on[freeze] ? 1.0f : 0.0f;
+            if (fzStage >= 0)
+            {
+                if (! on[freeze]) fzStage = -1;   // let go before it was ready: nothing to hear
+                else
+                {
+                    while (fzStage < 3 + fzPreroll && fzSince >= freezeStageAt (fzStage)) freezeStage (fzStage++);
+                    if (fzSince >= fzReadyAt) { fzStage = -1; fzReady = true; fzToHop = fzHop; }
+                    else ++fzSince;
+                }
+            }
+            const float target = on[freeze] && fzReady ? 1.0f : 0.0f;
             fzEnv += (target - fzEnv) * (target > fzEnv ? cMid : cFreezeOut);
-            if (target == 0.0f && fzEnv < 1.0e-4f) fzEnv = 0.0f;
+            if (target == 0.0f && fzEnv < 1.0e-4f) { fzEnv = 0.0f; if (! on[freeze]) fzReady = false; }
             if (fzEnv > 0.0f)
             {
                 const float mix = fzEnv * (0.75f + 0.25f * level[freeze]);
                 for (int ch = 0; ch < 2; ++ch)
                 {
-                    const float z = fzOla[ch][(size_t) fzPos] * fzGain;
+                    const float z = fzOla[ch][(size_t) fzPos] * fzMakeup;
                     fzOla[ch][(size_t) fzPos] = 0.0f;
                     y[ch] += (z - y[ch]) * mix;
                 }

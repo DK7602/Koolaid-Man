@@ -408,7 +408,7 @@ Click **PRO FX** in the cards panel's title bar. These six moves work like all t
   - *Glitch*: a pattern of rests, repeats, backwards and octave-down hits.
   - The **LEVEL** knob sets how loud the chops are.
 - **Radio**: the build squeezed into a small speaker: *Radio*, *Telephone* (thinner and more distorted) or *Megaphone* (with a hollow horn). The full sound slams back in at the drop, which makes it hit even harder. **AMOUNT** sets how small the speaker gets.
-- **Freeze**: the moment just before the move is held and stretched out into one smooth sound with no beat in it: *Hold* (steady), *Swell* (grows into the drop) or *Fade Out* (dies away to nothing before the drop). The bass is left out of it, so your drop's kick lands clean. **MIX** sets how much of the music the freeze replaces.
+- **Freeze**: the moment just before the move is held and stretched out into one smooth sound with no beat in it (the notes keep ringing, steady and in tune): *Hold* (steady), *Swell* (grows into the drop) or *Fade Out* (dies away to nothing before the drop). The bass is left out of it, so your drop's kick lands clean. **MIX** sets how much of the music the freeze replaces.
 - **Drive**: warm saturation that grows through the build and cuts clean at the drop: *Tape* (soft and warm), *Tube* (rich, with a smooth top) or *Overdrive* (gritty, pushed mids). The sub stays clean. **DRIVE** sets how hard.
 - **Key Resonator**: the music rings through tuned strings set to **your key's chord**, so the build starts to sing, then rings out over the drop: *Metallic*, *Strings* or *Glass* (high and shimmering). **LEVEL** sets how loud.
 
@@ -488,7 +488,7 @@ The bottom row (MIDI G#1 to D#2):
 - **PITCH DOWN** (B1): Dives the pitch down (an octave, or what the PITCH knob says) while the tempo stays the same.
 - **GATE** (C2): Chops the sound on and off in time: 1/8, 1/16 or 1/32 notes (the GATE knob).
 - **FLANGER** (C#2): A jet-plane flanger sweeping once a bar.
-- **FREEZE** (D2): Holds the moment you press and stretches it out into one smooth sound, with no beat in it.
+- **FREEZE** (D2): Holds the moment you press and stretches it out into one smooth sound, with no beat in it. The notes keep ringing, steady and in tune; the bass is left out, so the drop hits harder when you let go.
 - **RADIO** (D#2): Squeezes the track into a small, crunchy radio speaker, at the same loudness.
 
 Pads can be combined. For example, hold **WASH** for a bar, then hit **CUT** right before the drop: the reverb tail rings into the silence.
