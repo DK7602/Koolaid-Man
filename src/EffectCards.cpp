@@ -156,6 +156,22 @@ namespace
                         const float a = juce::jlimit (0.0f, 1.0f, (edge + 1) / (4.0f * (float) k));
                         bd.setPixelColour (x, y, bd.getPixelColour (x, y).interpolatedWith (smooth[(size_t) y], a));
                     }
+            // The Atmos card's cloud icon reaches right up to its left border, where the blend
+            // above keeps most of the original, so a ghost of it showed behind every card's icon.
+            // Repaint that corner from the same columns further down the card (clean border,
+            // nothing on it), shifted to each row's own background colour.
+            const int zx0 = 4 * k, zx1 = 26 * k, zy0 = 10 * k, zy1 = 38 * k, down = 30 * k;
+            for (int y = zy0; y <= zy1 && y + down < sh - my; ++y)
+                for (int x = zx0; x < zx1; ++x)
+                {
+                    const auto src = bd.getPixelColour (x, y + down);
+                    const auto now = smooth[(size_t) y], there = smooth[(size_t) (y + down)];
+                    auto ch = [] (float v, float d) { return (juce::uint8) juce::jlimit (0, 255, juce::roundToInt ((v + d) * 255.0f)); };
+                    bd.setPixelColour (x, y, juce::Colour (ch (src.getFloatRed(), now.getFloatRed() - there.getFloatRed()),
+                                                           ch (src.getFloatGreen(), now.getFloatGreen() - there.getFloatGreen()),
+                                                           ch (src.getFloatBlue(), now.getFloatBlue() - there.getFloatBlue()),
+                                                           src.getAlpha()));
+                }
         }
         const int W = (w + 8) * k, H = (h + 8) * k;
         juce::Image out (juce::Image::ARGB, W, H, true);
